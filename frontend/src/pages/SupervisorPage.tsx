@@ -40,6 +40,7 @@ export function SupervisorPage() {
   const completedCount = scheduledEvaluations.filter((item) => item.status === "COMPLETED").length;
 
   function handleAssignedReevaluation(evaluation: EvaluationSummary) {
+    if (evaluation.instructor_id == null) return;
     setSelectedReeval({
       evaluationId: evaluation.id,
       instructorId: evaluation.instructor_id,
@@ -53,6 +54,7 @@ export function SupervisorPage() {
   }
 
   function handleCompleteScheduled(schedule: ScheduledEvaluation) {
+    if (schedule.instructor_id == null) return;
     setSelectedReeval({
       evaluationId: schedule.id,
       instructorId: schedule.instructor_id,
@@ -101,7 +103,7 @@ export function SupervisorPage() {
     setEditingScheduleId(schedule.id);
     setShowScheduleForm(true);
     setScheduleForm({
-      instructorId: String(schedule.instructor_id),
+      instructorId: schedule.instructor_id != null ? String(schedule.instructor_id) : "",
       levelId: String(schedule.level_id),
       skillId: String(schedule.skill_id),
       targetDate: schedule.target_date,
@@ -324,66 +326,6 @@ export function SupervisorPage() {
               }}
             />
           )}
-        </div>
-      </div>
-
-      <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-          <h2 style={{ marginBottom: 0 }}>Evaluation Management</h2>
-        </div>
-        <p style={{ color: "#64748b", fontSize: 14, lineHeight: 1.6 }}>
-          Use this view to create new evaluations and respond to open reevaluation requests.
-          For the full evaluation history, filters, and modal-based view/edit actions, use the
-          Evaluations page.
-        </p>
-        <div
-          style={{
-            marginTop: 14,
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-            gap: 12,
-            alignItems: "end",
-          }}
-        >
-          <label style={{ margin: 0 }}>
-            Instructor
-            <select
-              value={filters.instructorId}
-              onChange={(e) => setFilters((prev) => ({ ...prev, instructorId: e.target.value }))}
-            >
-              <option value="">All instructors</option>
-              {users.map((userItem) => (
-                <option key={userItem.id} value={userItem.id}>
-                  {userItem.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={{ margin: 0 }}>
-            Skill
-            <select
-              value={filters.skillId}
-              onChange={(e) => setFilters((prev) => ({ ...prev, skillId: e.target.value }))}
-            >
-              <option value="">All skills</option>
-              {skills.map((skill) => (
-                <option key={skill.id} value={skill.id}>
-                  {skill.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label style={{ margin: 0 }}>
-            Status
-            <select
-              value={filters.needsReevaluation}
-              onChange={(e) => setFilters((prev) => ({ ...prev, needsReevaluation: e.target.value }))}
-            >
-              <option value="">All statuses</option>
-              <option value="true">Needs Reevaluation</option>
-              <option value="false">No Reevaluation Needed</option>
-            </select>
-          </label>
         </div>
       </div>
 

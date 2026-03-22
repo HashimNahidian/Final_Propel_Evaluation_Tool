@@ -19,6 +19,9 @@ const RATING_COLOR: Record<number, string> = {
 };
 
 function ReportContent({ ev }: { ev: EvaluationDetail }) {
+  const instructorDisplay = ev.instructor_role ? `${ev.instructor_name} (${ev.instructor_role})` : ev.instructor_name;
+  const supervisorDisplay = ev.supervisor_role ? `${ev.supervisor_name} (${ev.supervisor_role})` : ev.supervisor_name;
+
   return (
     <div className="report-body">
       {/* Header */}
@@ -36,11 +39,11 @@ function ReportContent({ ev }: { ev: EvaluationDetail }) {
       <div className="report-info-grid">
         <div className="report-info-item">
           <span className="report-info-label">Instructor</span>
-          <span className="report-info-value">{ev.instructor_name}</span>
+          <span className="report-info-value">{instructorDisplay}</span>
         </div>
         <div className="report-info-item">
           <span className="report-info-label">Supervisor</span>
-          <span className="report-info-value">{ev.supervisor_name}</span>
+          <span className="report-info-value">{supervisorDisplay}</span>
         </div>
         <div className="report-info-item">
           <span className="report-info-label">Swim Level</span>

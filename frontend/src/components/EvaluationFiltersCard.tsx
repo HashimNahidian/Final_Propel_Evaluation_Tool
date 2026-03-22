@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import type { Skill, User } from "../types";
+import type { Level, Skill, User } from "../types";
 
 const DAY_OPTIONS = [
   { value: 1, label: "Mon", longLabel: "Monday" },
@@ -30,6 +30,7 @@ const SORT_OPTIONS = [
 export type EvaluationFilterValues = {
   instructor_id: string;
   supervisor_id: string;
+  level_id: string;
   skill_id: string;
   final_grade: string;
   needs_reevaluation: string;
@@ -43,6 +44,7 @@ function activeFilterChips(
   filters: EvaluationFilterValues,
   instructors: User[],
   supervisors: User[],
+  levels: Level[],
   skills: Skill[],
 ) {
   const chips: Array<{ key: string; label: string; clear: (setFilters: Dispatch<SetStateAction<EvaluationFilterValues>>) => void }> = [];
@@ -65,6 +67,17 @@ function activeFilterChips(
         key: "supervisor_id",
         label: `Supervisor: ${supervisor.full_name}`,
         clear: (setFilters) => setFilters((prev) => ({ ...prev, supervisor_id: "" })),
+      });
+    }
+  }
+
+  if (filters.level_id) {
+    const level = levels.find((item) => String(item.id) === filters.level_id);
+    if (level) {
+      chips.push({
+        key: "level_id",
+        label: `Level: ${level.name}`,
+        clear: (setFilters) => setFilters((prev) => ({ ...prev, level_id: "" })),
       });
     }
   }
@@ -130,6 +143,7 @@ export function EvaluationFiltersCard({
   title = "Filters",
   filters,
   setFilters,
+  levels,
   skills,
   instructors,
   supervisors,
@@ -141,6 +155,7 @@ export function EvaluationFiltersCard({
   title?: string;
   filters: EvaluationFilterValues;
   setFilters: Dispatch<SetStateAction<EvaluationFilterValues>>;
+  levels: Level[];
   skills: Skill[];
   instructors: User[];
   supervisors?: User[];
@@ -155,8 +170,8 @@ export function EvaluationFiltersCard({
     [showSupervisorFilter],
   );
   const chips = useMemo(
-    () => activeFilterChips(filters, instructors, supervisors ?? [], skills),
-    [filters, instructors, supervisors, skills],
+    () => activeFilterChips(filters, instructors, supervisors ?? [], levels, skills),
+    [filters, instructors, supervisors, levels, skills],
   );
 
   function toggleDay(day: number) {
@@ -173,7 +188,6 @@ export function EvaluationFiltersCard({
       <div className="evaluation-sidebar-header">
         <div>
           <h2 style={{ marginBottom: 0 }}>{title}</h2>
-          <p className="evaluation-sidebar-subtitle">Refine the evaluation results shown on the right.</p>
         </div>
         <button
           type="button"
@@ -225,9 +239,6 @@ export function EvaluationFiltersCard({
         }}
       >
         <section className="evaluation-filter-section">
-          <div className="evaluation-section-heading-row">
-            <p className="evaluation-section-title">People</p>
-          </div>
           <label className="evaluation-filter-group">
             <span className="evaluation-filter-label">Instructor</span>
             <select
@@ -261,6 +272,21 @@ export function EvaluationFiltersCard({
           )}
 
           <label className="evaluation-filter-group">
+            <span className="evaluation-filter-label">Level</span>
+            <select
+              value={filters.level_id}
+              onChange={(e) => setFilters((prev) => ({ ...prev, level_id: e.target.value }))}
+            >
+              <option value="">All levels</option>
+              {levels.map((level) => (
+                <option key={level.id} value={level.id}>
+                  {level.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="evaluation-filter-group">
             <span className="evaluation-filter-label">Skill</span>
             <select
               value={filters.skill_id}
@@ -277,9 +303,6 @@ export function EvaluationFiltersCard({
         </section>
 
         <section className="evaluation-filter-section">
-          <div className="evaluation-section-heading-row">
-            <p className="evaluation-section-title">Status</p>
-          </div>
           <label className="evaluation-filter-group">
             <span className="evaluation-filter-label">Final Grade</span>
             <select
@@ -318,9 +341,6 @@ export function EvaluationFiltersCard({
         </section>
 
         <section className="evaluation-filter-section">
-          <div className="evaluation-section-heading-row">
-            <p className="evaluation-section-title">Time</p>
-          </div>
           <div className="evaluation-filter-group">
             <span className="evaluation-filter-label">Day of Week</span>
             <div className="evaluation-day-chips" role="group" aria-label="Day of week">
@@ -362,9 +382,6 @@ export function EvaluationFiltersCard({
         </section>
 
         <section className="evaluation-filter-section">
-          <div className="evaluation-section-heading-row">
-            <p className="evaluation-section-title">Sorting</p>
-          </div>
           <label className="evaluation-filter-group">
             <span className="evaluation-filter-label">Sort By</span>
             <select

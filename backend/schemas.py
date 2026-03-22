@@ -60,6 +60,11 @@ class UserOut(BaseModel):
     is_active: bool
 
 
+class UserDeleteRequest(BaseModel):
+    mode: str = Field(pattern="^(delete_user_only|delete_user_and_evaluations)$")
+    confirm: bool = False
+
+
 # ── Levels ───────────────────────────────────────────────────────────────────
 
 class LevelBase(BaseModel):
@@ -87,12 +92,16 @@ class SkillBase(BaseModel):
     level_id: int
     name: str = Field(min_length=1, max_length=255)
     sort_order: int = 0
+    day_requirement: str | None = Field(default=None, max_length=20)
+    is_milestone: bool = False
 
 
 class SkillUpdate(BaseModel):
     level_id: int | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     sort_order: int | None = None
+    day_requirement: str | None = Field(default=None, max_length=20)
+    is_milestone: bool | None = None
 
 
 class SkillOut(BaseModel):
@@ -102,6 +111,8 @@ class SkillOut(BaseModel):
     level_id: int
     name: str
     sort_order: int
+    day_requirement: str | None
+    is_milestone: bool
     is_active: bool
 
 
@@ -138,6 +149,7 @@ class AttributeOut(BaseModel):
 
 class SkillAttributeIn(BaseModel):
     attribute_id: int
+    sort_order: int = 0
 
 
 # ── Evaluations ───────────────────────────────────────────────────────────────
@@ -169,10 +181,12 @@ class EvaluationUpdate(BaseModel):
 
 class EvaluationSummaryOut(BaseModel):
     id: int
-    instructor_id: int
+    instructor_id: int | None
     instructor_name: str
-    supervisor_id: int
+    instructor_role: UserRole | None = None
+    supervisor_id: int | None
     supervisor_name: str
+    supervisor_role: UserRole | None = None
     level_id: int
     level_name: str
     skill_id: int
@@ -203,7 +217,7 @@ class ReevaluationRequestOut(BaseModel):
 
     id: int
     school_id: int
-    instructor_id: int
+    instructor_id: int | None
     instructor_name: str
     supervisor_id: int | None
     supervisor_name: str | None
@@ -220,6 +234,7 @@ class ReevaluationRequestOut(BaseModel):
 class EvaluationFilterIn(BaseModel):
     instructor_id: int | None = None
     supervisor_id: int | None = None
+    level_id: int | None = None
     skill_id: int | None = None
     final_grade: int | None = Field(default=None, ge=1, le=5)
     needs_reevaluation: bool | None = None
@@ -263,14 +278,14 @@ class ScheduledEvaluationUpdate(BaseModel):
 class ScheduledEvaluationOut(BaseModel):
     id: int
     school_id: int
-    instructor_id: int
+    instructor_id: int | None
     instructor_name: str
     skill_id: int
     skill_name: str
     level_id: int
     level_name: str
     target_date: date
-    requested_by_id: int
+    requested_by_id: int | None
     requested_by_name: str
     assigned_to_id: int | None
     assigned_to_name: str | None

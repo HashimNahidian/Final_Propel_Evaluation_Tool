@@ -7,12 +7,14 @@ import type {
   ScheduledEvaluation,
   Skill,
   TokenResponse,
-  User
+  User,
+  UserDeleteMode
 } from "./types";
 
 const API_BASE_URL = (
   import.meta.env.DEV ? "" : import.meta.env.VITE_API_BASE_URL ?? ""
 ).replace(/\/$/, "");
+const REQUEST_TIMEOUT_MS = 15000;
 
 async function request<T>(
   path: string,
@@ -21,9 +23,12 @@ async function request<T>(
   token?: string
 ): Promise<T> {
   let response: Response;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {})
@@ -34,13 +39,29 @@ async function request<T>(
     throw new Error(
       "Unable to reach the server. Check that the API is running and that the frontend API URL is configured correctly."
     );
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
     let message = "Request failed";
     try {
       const payload = await response.json();
-      message = payload.detail ?? message;
+      if (typeof payload.detail === "string") {
+        message = payload.detail;
+      } else if (Array.isArray(payload.detail)) {
+        message = payload.detail
+          .map((item: unknown) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object" && "msg" in item && typeof item.msg === "string") {
+              return item.msg;
+            }
+            return JSON.stringify(item);
+          })
+          .join("; ");
+      } else if (payload.detail != null) {
+        message = JSON.stringify(payload.detail);
+      }
     } catch {
       // no-op
     }
@@ -55,7 +76,7 @@ async function request<T>(
 
 // username-first identity activation
 export function login(username: string, password: string): Promise<TokenResponse> {
-  return request("/auth/login", "POST", { username, password });
+  return request("/auth/login", "POST", { username, email: username, password });
 }
 
 export function refresh(refreshToken: string): Promise<TokenResponse> {
@@ -70,8 +91,11 @@ export function me(token: string): Promise<User> {
   return request("/auth/me", "GET", undefined, token);
 }
 
-export function listUsers(token: string): Promise<User[]> {
-  return request("/manager/users", "GET", undefined, token);
+export function listUsers(token: string, options?: { includeInactive?: boolean }): Promise<User[]> {
+  const params = new URLSearchParams();
+  if (options?.includeInactive) params.set("include_inactive", "true");
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request(`/manager/users${suffix}`, "GET", undefined, token);
 }
 
 export function createUser(
@@ -105,7 +129,19 @@ export function updateUser(
   return request(`/manager/users/${userId}`, "PUT", payload, token);
 }
 
-export function deleteUser(token: string, userId: number): Promise<void> {
+export function archiveUser(token: string, userId: number): Promise<User> {
+  return request(`/manager/users/${userId}/archive`, "POST", undefined, token);
+}
+
+export function unarchiveUser(token: string, userId: number): Promise<User> {
+  return request(`/manager/users/${userId}/unarchive`, "POST", undefined, token);
+}
+
+export function deleteUser(token: string, userId: number, mode: UserDeleteMode): Promise<void> {
+  return request(`/manager/users/${userId}/delete`, "POST", { mode, confirm: true }, token);
+}
+
+export function legacyRemoveUser(token: string, userId: number): Promise<void> {
   return request(`/manager/users/${userId}`, "DELETE", undefined, token);
 }
 
@@ -132,8 +168,11 @@ export function deleteLevel(token: string, levelId: number): Promise<void> {
   return request(`/manager/levels/${levelId}`, "DELETE", undefined, token);
 }
 
-export function listSkills(token: string): Promise<Skill[]> {
-  return request("/manager/skills", "GET", undefined, token);
+export function listSkills(token: string, options?: { includeInactive?: boolean }): Promise<Skill[]> {
+  const params = new URLSearchParams();
+  if (options?.includeInactive) params.set("include_inactive", "true");
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request(`/manager/skills${suffix}`, "GET", undefined, token);
 }
 
 export function createSkill(
@@ -197,6 +236,7 @@ export function listManagerEvaluations(token: string): Promise<EvaluationSummary
 export type ManagerEvaluationQuery = {
   instructor_id?: number;
   supervisor_id?: number;
+  level_id?: number;
   skill_id?: number;
   final_grade?: number;
   needs_reevaluation?: boolean;
@@ -240,6 +280,7 @@ export function listSupervisorSkillAttributes(token: string, skillId: number): P
 
 export type SupervisorEvaluationQuery = {
   instructor_id?: number;
+  level_id?: number;
   skill_id?: number;
   needs_reevaluation?: boolean;
 };

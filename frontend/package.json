@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test --experimental-test-isolation=none --experimental-strip-types src/pages/managerPageUtils.test.ts"
   },
   "dependencies": {
     "react": "^18.3.1",

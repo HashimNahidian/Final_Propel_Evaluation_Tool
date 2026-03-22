@@ -8,7 +8,7 @@ export function currentMonthStats(rows: EvaluationSummary[]) {
     const createdAt = new Date(row.created_at);
     return createdAt.getMonth() === month && createdAt.getFullYear() === year;
   });
-  const instructors = new Set(currentMonthRows.map((row) => row.instructor_id));
+  const instructors = new Set(currentMonthRows.map((row) => row.instructor_id).filter((id): id is number => id != null));
 
   return {
     total: currentMonthRows.length,

@@ -40,6 +40,7 @@ export type ReevaluationPrefill = {
 type SupervisorFilters = {
   instructorId: string;
   supervisorId: string;
+  levelId: string;
   skillId: string;
   finalGrade: string;
   needsReevaluation: string;
@@ -52,6 +53,7 @@ type SupervisorFilters = {
 const DEFAULT_FILTERS: SupervisorFilters = {
   instructorId: "",
   supervisorId: "",
+  levelId: "",
   skillId: "",
   finalGrade: "",
   needsReevaluation: "",
@@ -71,6 +73,18 @@ const RATING_LABEL: Record<number, string> = {
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" });
+}
+
+function fmtDateWithWeekday(iso: string) {
+  const date = new Date(iso.includes("T") ? iso : `${iso}T00:00:00`);
+  return {
+    weekday: date.toLocaleDateString("en-US", { weekday: "short" }),
+    date: date.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }),
+  };
 }
 
 export function useSupervisorData() {
@@ -179,6 +193,7 @@ export function useSupervisorData() {
       .filter((row) => {
         if (appliedFilters.instructorId && row.instructor_id !== Number(appliedFilters.instructorId)) return false;
         if (appliedFilters.supervisorId && row.supervisor_id !== Number(appliedFilters.supervisorId)) return false;
+        if (appliedFilters.levelId && row.level_id !== Number(appliedFilters.levelId)) return false;
         if (appliedFilters.skillId && row.skill_id !== Number(appliedFilters.skillId)) return false;
         if (appliedFilters.finalGrade && row.final_grade !== Number(appliedFilters.finalGrade)) return false;
         if (appliedFilters.needsReevaluation === "true" && !row.needs_reevaluation) return false;
@@ -236,6 +251,7 @@ export function useSupervisorData() {
     return evaluations.filter((row) => {
       if (!row.needs_reevaluation) return false;
       if (appliedFilters.instructorId && row.instructor_id !== Number(appliedFilters.instructorId)) return false;
+      if (appliedFilters.levelId && row.level_id !== Number(appliedFilters.levelId)) return false;
       if (appliedFilters.skillId && row.skill_id !== Number(appliedFilters.skillId)) return false;
       return true;
     });
@@ -322,37 +338,53 @@ export function SupervisorReevaluationPanel({
       )}
 
       {assignedEvaluations.length > 0 ? (
-        <table>
+        <div className="evaluation-table-wrap">
+        <table className="evaluation-table evaluation-table--secondary">
           <thead>
             <tr>
-              <th>Level</th>
-              <th>Skill</th>
-              <th>Grade</th>
-              <th>Created</th>
-              <th>Actions</th>
+              <th className="evaluation-table__level-col">Level</th>
+              <th className="evaluation-table__skill-col">Skill</th>
+              <th className="evaluation-table__grade-col">Grade</th>
+              <th className="evaluation-table__date-col">Date</th>
+              <th className="evaluation-table__actions-col">Actions</th>
             </tr>
           </thead>
           <tbody>
             {assignedEvaluations.map((evaluation) => (
               <tr key={evaluation.id}>
-                <td>{evaluation.level_name}</td>
-                <td>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <span>{evaluation.skill_name}</span>
-                    <span style={{ fontSize: 12, color: "#64748b" }}>{evaluation.instructor_name}</span>
+                <td className="evaluation-table__level-col" title={evaluation.level_name}>{evaluation.level_name}</td>
+                <td className="evaluation-table__skill-col" title={evaluation.skill_name}>
+                  <div className="evaluation-table__skill-stack">
+                    <span className="evaluation-table__primary-text">{evaluation.skill_name}</span>
+                    <span className="evaluation-table__secondary-text">{evaluation.instructor_name}</span>
                   </div>
                 </td>
-                <td>{evaluation.final_grade ?? "—"}</td>
-                <td>{fmtDate(evaluation.created_at)}</td>
-                <td>
-                  <button type="button" onClick={() => onReevaluate(evaluation)}>
+                <td className="evaluation-table__grade-col">
+                  <span className="dashboard-grade-value">{evaluation.final_grade ?? "—"}</span>
+                </td>
+                <td className="evaluation-table__date-col">
+                  {(() => {
+                    const formattedDate = fmtDateWithWeekday(evaluation.created_at);
+                    return (
+                      <span className="dashboard-date-stack">
+                        <span className="dashboard-date-stack__weekday">{formattedDate.weekday}</span>
+                        <span className="dashboard-date-stack__date">{formattedDate.date}</span>
+                      </span>
+                    );
+                  })()}
+                </td>
+                <td className="evaluation-table__actions-col">
+                  <div className="dashboard-actions-group">
+                  <button type="button" className="table-action-btn" onClick={() => onReevaluate(evaluation)}>
                     Reevaluate
                   </button>
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         <p style={{ color: "#64748b", fontSize: 14 }}>No open reevaluation assignments.</p>
       )}
@@ -487,38 +519,57 @@ export function SupervisorCreateEvaluation({
         {assignedEvals.length === 0 ? (
           <p style={{ margin: 0, color: "#64748b", fontSize: 14 }}>No pending scheduled evaluations.</p>
         ) : (
-          <table>
+          <div className="evaluation-table-wrap">
+          <table className="evaluation-table evaluation-table--secondary">
             <thead>
               <tr>
-                <th>Instructor</th>
-                <th>Level</th>
-                <th>Skill</th>
-                <th>Target Date</th>
-                <th>Status</th>
-                <th>Action</th>
+                <th className="evaluation-table__name-col">Instructor</th>
+                <th className="evaluation-table__level-col">Level</th>
+                <th className="evaluation-table__skill-col">Skill</th>
+                <th className="evaluation-table__date-col">Date</th>
+                <th className="evaluation-table__acknowledged-col">Status</th>
+                <th className="evaluation-table__actions-col">Actions</th>
               </tr>
             </thead>
             <tbody>
               {assignedEvals.map((evaluation) => (
                 <tr key={evaluation.id}>
-                  <td>{evaluation.instructor_name}</td>
-                  <td>{evaluation.level_name}</td>
-                  <td>{evaluation.skill_name}</td>
-                  <td>{fmtDate(evaluation.target_date)}</td>
-                  <td>{evaluation.status}</td>
-                  <td>
+                  <td className="evaluation-table__name-col" title={evaluation.instructor_name}>{evaluation.instructor_name}</td>
+                  <td className="evaluation-table__level-col" title={evaluation.level_name}>{evaluation.level_name}</td>
+                  <td className="evaluation-table__skill-col" title={evaluation.skill_name}>{evaluation.skill_name}</td>
+                  <td className="evaluation-table__date-col">
+                    {(() => {
+                      const formattedDate = fmtDateWithWeekday(evaluation.target_date);
+                      return (
+                        <span className="dashboard-date-stack">
+                          <span className="dashboard-date-stack__weekday">{formattedDate.weekday}</span>
+                          <span className="dashboard-date-stack__date">{formattedDate.date}</span>
+                        </span>
+                      );
+                    })()}
+                  </td>
+                  <td className="evaluation-table__acknowledged-col">
+                    <span className={`dashboard-status-badge ${evaluation.status === "COMPLETED" ? "is-read" : "is-unread"}`}>
+                      {evaluation.status}
+                    </span>
+                  </td>
+                  <td className="evaluation-table__actions-col">
+                    <div className="dashboard-actions-group">
                     <button
                       type="button"
+                      className="table-action-btn"
                       onClick={() => onSelectAssignedEval?.(evaluation)}
                       title={`Complete scheduled evaluation for ${evaluation.instructor_name}`}
                     >
                       Complete
                     </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
       {isReevaluation && (

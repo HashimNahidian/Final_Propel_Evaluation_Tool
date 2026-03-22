@@ -46,6 +46,7 @@ from services import (
     recalculate_final_grade,
     reevaluation_request_row,
     scheduled_evaluation_row,
+    snapshot_user,
     sync_ratings,
     sync_reevaluation_state,
     update_scheduled_evaluation,
@@ -125,7 +126,7 @@ def list_skill_attributes(
         select(Attribute)
         .join(SkillAttribute, Attribute.id == SkillAttribute.attribute_id)
         .where(SkillAttribute.skill_id == skill_id, Attribute.is_active.is_(True))
-        .order_by(Attribute.sort_order.asc(), Attribute.name.asc())
+        .order_by(SkillAttribute.sort_order.asc(), Attribute.sort_order.asc(), Attribute.name.asc())
     ).all()
 
 
@@ -149,6 +150,7 @@ def get_my_evaluation(
 @router.get("/evaluations", response_model=list[EvaluationSummaryOut], dependencies=[supervisor_guard])
 def list_my_evaluations(
     instructor_id: int | None = None,
+    level_id: int | None = None,
     skill_id: int | None = None,
     needs_reevaluation: bool | None = None,
     db: Session = Depends(get_db),
@@ -157,6 +159,8 @@ def list_my_evaluations(
     stmt = evaluation_query_with_joins(current_user.school_id).where(Evaluation.supervisor_id == current_user.id)
     if instructor_id is not None:
         stmt = stmt.where(Evaluation.instructor_id == instructor_id)
+    if level_id is not None:
+        stmt = stmt.where(Skill.level_id == level_id)
     if skill_id is not None:
         stmt = stmt.where(Evaluation.skill_id == skill_id)
     if needs_reevaluation is not None:
@@ -230,13 +234,19 @@ def create_evaluation(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.SUPERVISOR)),
 ) -> EvaluationDetailOut:
-    ensure_user_role(db, payload.instructor_id, UserRole.INSTRUCTOR, current_user.school_id)
+    instructor = ensure_user_role(db, payload.instructor_id, UserRole.INSTRUCTOR, current_user.school_id)
     ensure_skill_in_school(db, payload.skill_id, current_user.school_id)
+    instructor_name_snapshot, instructor_role_snapshot = snapshot_user(instructor)
+    supervisor_name_snapshot, supervisor_role_snapshot = snapshot_user(current_user)
 
     evaluation = Evaluation(
         school_id=current_user.school_id,
         instructor_id=payload.instructor_id,
+        instructor_name_snapshot=instructor_name_snapshot,
+        instructor_role_snapshot=instructor_role_snapshot,
         supervisor_id=current_user.id,
+        supervisor_name_snapshot=supervisor_name_snapshot,
+        supervisor_role_snapshot=supervisor_role_snapshot,
         skill_id=payload.skill_id,
         scheduled_evaluation_id=payload.scheduled_evaluation_id,
         notes=payload.notes,

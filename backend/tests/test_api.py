@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -12,6 +13,8 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import main
 import models
+from curriculum_standards import CURRICULUM_STANDARDS
+from curriculum_sync import apply_curriculum_sync
 from db import Base, get_db
 from routers import auth as auth_router
 from security import hash_password
@@ -562,6 +565,144 @@ def test_manager_can_manage_skill_attributes(client: TestClient, db_session: Ses
     assert attr_b.id not in linked_ids3
 
 
+def test_removing_attribute_from_skill_keeps_attribute_available_for_history(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.skillattr@test.local", models.UserRole.MANAGER, school.id)
+    level = models.Level(school_id=school.id, name="Skill Attr Level")
+    db_session.add(level)
+    db_session.flush()
+    skill = models.Skill(level_id=level.id, name="Skill Attr Skill")
+    db_session.add(skill)
+    db_session.flush()
+    attribute = models.Attribute(school_id=school.id, name="Line Control", description="Keep a straight line")
+    db_session.add(attribute)
+    db_session.flush()
+    db_session.add(models.SkillAttribute(skill_id=skill.id, attribute_id=attribute.id))
+    db_session.commit()
+
+    headers = auth_headers(client, "manager.skillattr@test.local")
+
+    unlink_response = client.delete(f"/manager/skills/{skill.id}/attributes/{attribute.id}", headers=headers)
+    assert unlink_response.status_code == 204
+
+    db_session.refresh(attribute)
+    assert attribute.is_active is True
+    assert db_session.get(models.Attribute, attribute.id) is not None
+    assert db_session.query(models.SkillAttribute).filter_by(skill_id=skill.id, attribute_id=attribute.id).count() == 0
+
+    attributes_response = client.get("/manager/attributes", headers=headers)
+    assert attributes_response.status_code == 200
+    assert any(item["id"] == attribute.id for item in attributes_response.json())
+
+
+def test_curriculum_sync_normalizes_legacy_curriculum_records(db_session: Session):
+    school = create_school(db_session)
+    legacy_level = models.Level(school_id=school.id, name="Seahorse", sort_order=99, is_active=False)
+    db_session.add(legacy_level)
+    db_session.flush()
+
+    legacy_skill = models.Skill(
+        level_id=legacy_level.id,
+        name='"I can put my goggles on"',
+        sort_order=999,
+        is_active=False,
+    )
+    pour_over = models.Skill(
+        level_id=legacy_level.id,
+        name="Full Pour-Over",
+        sort_order=998,
+        is_active=True,
+    )
+    db_session.add_all([legacy_skill, pour_over])
+    db_session.flush()
+
+    legacy_attr = models.Attribute(
+        school_id=school.id,
+        name="Swimmer is able to put their goggles on by themselves.",
+        is_active=False,
+    )
+    pour_attr_a = models.Attribute(
+        school_id=school.id,
+        name='Full shower bucket "dump" pour.',
+        is_active=True,
+    )
+    pour_attr_b = models.Attribute(
+        school_id=school.id,
+        name='Swimmer enjoys the pour over - no "shock" reaction.',
+        is_active=True,
+    )
+    db_session.add_all([legacy_attr, pour_attr_a, pour_attr_b])
+    db_session.flush()
+    db_session.add_all(
+        [
+            models.SkillAttribute(skill_id=legacy_skill.id, attribute_id=legacy_attr.id, sort_order=0),
+            models.SkillAttribute(skill_id=pour_over.id, attribute_id=pour_attr_a.id, sort_order=0),
+            models.SkillAttribute(skill_id=pour_over.id, attribute_id=pour_attr_b.id, sort_order=0),
+        ]
+    )
+    db_session.commit()
+
+    summary = apply_curriculum_sync(db_session, school.id)
+
+    db_session.refresh(legacy_level)
+    db_session.refresh(legacy_skill)
+    db_session.refresh(legacy_attr)
+    assert legacy_level.sort_order == 1
+    assert legacy_level.is_active is True
+    assert legacy_skill.name == "I can put my goggles on"
+    assert legacy_skill.is_active is True
+    assert legacy_skill.sort_order == 1
+    assert legacy_skill.day_requirement is None
+    assert legacy_skill.is_milestone is False
+    assert legacy_attr.name == "Swimmer is able to put their goggles on by themselves"
+    assert legacy_attr.is_active is True
+
+    pour_links = db_session.scalars(
+        select(models.SkillAttribute)
+        .where(models.SkillAttribute.skill_id == pour_over.id)
+        .order_by(models.SkillAttribute.sort_order.asc())
+    ).all()
+    pour_link_names = [db_session.get(models.Attribute, link.attribute_id).name for link in pour_links]
+    assert pour_link_names[:2] == [
+        "Full shower bucket dump pour",
+        "Swimmer enjoys the pour over with no shock reaction",
+    ]
+
+
+def test_curriculum_sync_is_idempotent_for_clean_school(db_session: Session):
+    school = create_school(db_session)
+
+    first = apply_curriculum_sync(db_session, school.id)
+    second = apply_curriculum_sync(db_session, school.id)
+
+    unique_attribute_names = {
+        attribute_name
+        for level_data in CURRICULUM_STANDARDS
+        for skill_data in level_data["skills"]
+        for attribute_name in skill_data["attributes"]
+    }
+    total_attribute_links = sum(
+        len(skill_data["attributes"])
+        for level_data in CURRICULUM_STANDARDS
+        for skill_data in level_data["skills"]
+    )
+
+    assert len(first.added_levels) == len(CURRICULUM_STANDARDS)
+    assert len(second.added_levels) == 0
+    assert len(second.added_skills) == 0
+    assert len(second.added_attributes) == 0
+    assert db_session.query(models.Level).filter_by(school_id=school.id).count() == len(CURRICULUM_STANDARDS)
+    assert (
+        db_session.query(models.Skill)
+        .join(models.Level, models.Skill.level_id == models.Level.id)
+        .filter(models.Level.school_id == school.id)
+        .count()
+        == 52
+    )
+    assert db_session.query(models.Attribute).filter_by(school_id=school.id).count() == len(unique_attribute_names)
+    assert db_session.query(models.SkillAttribute).count() == total_attribute_links
+
+
 def test_manager_delete_level_archives_level_and_skills_but_keeps_evaluations(client: TestClient, db_session: Session):
     school = create_school(db_session)
     create_user(db_session, "Manager", "archive.level.manager@test.local", models.UserRole.MANAGER, school.id)
@@ -713,19 +854,358 @@ def test_manager_can_create_user_with_username(client: TestClient, db_session: S
     assert payload["email"] == "coach.create@test.local"
 
 
-def test_manager_can_delete_user(client: TestClient, db_session: Session):
+def test_manager_can_archive_user_and_hide_from_active_lists(client: TestClient, db_session: Session):
     school = create_school(db_session)
     create_user(db_session, "Manager", "manager6@test.local", models.UserRole.MANAGER, school.id)
     target = create_user(db_session, "Delete User", "delete.me@test.local", models.UserRole.INSTRUCTOR, school.id)
 
     headers = auth_headers(client, "manager6@test.local")
-    delete_response = client.delete(f"/manager/users/{target.id}", headers=headers)
-    assert delete_response.status_code == 204
+    archive_response = client.post(f"/manager/users/{target.id}/archive", headers=headers)
+    assert archive_response.status_code == 200, archive_response.text
+    assert archive_response.json()["is_active"] is False
 
     users_response = client.get("/manager/users", headers=headers)
     assert users_response.status_code == 200
     emails = [item["email"] for item in users_response.json()]
     assert "delete.me@test.local" not in emails
+
+    all_users_response = client.get("/manager/users?include_inactive=true", headers=headers)
+    assert all_users_response.status_code == 200
+    archived = next(item for item in all_users_response.json() if item["email"] == "delete.me@test.local")
+    assert archived["is_active"] is False
+
+    login_response = client.post(
+        "/auth/login",
+        json={"username": "delete.me@test.local", "email": "delete.me@test.local", "password": "TestPass123!"},
+    )
+    assert login_response.status_code == 403
+
+
+def test_manager_can_unarchive_user_and_restore_login(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.unarchive@test.local", models.UserRole.MANAGER, school.id)
+    target = create_user(db_session, "Archived User", "archived.user@test.local", models.UserRole.INSTRUCTOR, school.id)
+
+    headers = auth_headers(client, "manager.unarchive@test.local")
+    archive_response = client.post(f"/manager/users/{target.id}/archive", headers=headers)
+    assert archive_response.status_code == 200, archive_response.text
+    assert archive_response.json()["is_active"] is False
+
+    unarchive_response = client.post(f"/manager/users/{target.id}/unarchive", headers=headers)
+    assert unarchive_response.status_code == 200, unarchive_response.text
+    assert unarchive_response.json()["is_active"] is True
+
+    users_response = client.get("/manager/users", headers=headers)
+    assert users_response.status_code == 200
+    emails = [item["email"] for item in users_response.json()]
+    assert "archived.user@test.local" in emails
+
+    login_response = client.post(
+        "/auth/login",
+        json={"username": "archived.user@test.local", "email": "archived.user@test.local", "password": "TestPass123!"},
+    )
+    assert login_response.status_code == 200
+
+
+def test_manager_archive_user_returns_specific_404_for_missing_user(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.missing.user@test.local", models.UserRole.MANAGER, school.id)
+
+    headers = auth_headers(client, "manager.missing.user@test.local")
+    response = client.post("/manager/users/999999/archive", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User does not exist"
+
+
+def test_manager_archive_user_returns_specific_404_for_other_school_user(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    other_school = create_school(db_session, "Other School")
+    create_user(db_session, "Manager", "manager.school.scope@test.local", models.UserRole.MANAGER, school.id)
+    foreign_user = create_user(db_session, "Foreign Instructor", "foreign.user@test.local", models.UserRole.INSTRUCTOR, other_school.id)
+
+    headers = auth_headers(client, "manager.school.scope@test.local")
+    response = client.post(f"/manager/users/{foreign_user.id}/archive", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User belongs to a different school"
+
+
+def test_manager_unarchive_user_returns_specific_404_for_other_school_user(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    other_school = create_school(db_session, "Other School")
+    create_user(db_session, "Manager", "manager.unarchive.scope@test.local", models.UserRole.MANAGER, school.id)
+    foreign_user = create_user(db_session, "Foreign Archived", "foreign.archived@test.local", models.UserRole.INSTRUCTOR, other_school.id)
+    foreign_user.is_active = False
+    db_session.commit()
+
+    headers = auth_headers(client, "manager.unarchive.scope@test.local")
+    response = client.post(f"/manager/users/{foreign_user.id}/unarchive", headers=headers)
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "User belongs to a different school"
+
+
+def test_manager_skills_list_includes_inactive_skills_for_active_levels(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.skills.visibility@test.local", models.UserRole.MANAGER, school.id)
+
+    active_level = models.Level(school_id=school.id, name="Visible Level", is_active=True, sort_order=1)
+    inactive_level = models.Level(school_id=school.id, name="Hidden Level", is_active=False, sort_order=2)
+    db_session.add_all([active_level, inactive_level])
+    db_session.flush()
+
+    active_skill = models.Skill(level_id=active_level.id, name="Active Skill", is_active=True, sort_order=1)
+    archived_skill = models.Skill(level_id=active_level.id, name="Archived Skill", is_active=False, sort_order=2)
+    hidden_level_skill = models.Skill(level_id=inactive_level.id, name="Hidden Level Skill", is_active=True, sort_order=1)
+    db_session.add_all([active_skill, archived_skill, hidden_level_skill])
+    db_session.commit()
+
+    headers = auth_headers(client, "manager.skills.visibility@test.local")
+    response = client.get("/manager/skills?include_inactive=true", headers=headers)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    names = [item["name"] for item in payload]
+    assert "Active Skill" in names
+    assert "Archived Skill" in names
+    assert "Hidden Level Skill" not in names
+
+
+def test_manager_delete_user_only_preserves_instructor_history_snapshots(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    manager = create_user(db_session, "Manager", "manager.delete.instructor@test.local", models.UserRole.MANAGER, school.id)
+    supervisor = create_user(db_session, "Supervisor", "delete.instructor.supervisor@test.local", models.UserRole.SUPERVISOR, school.id)
+    instructor = create_user(db_session, "Instructor", "delete.instructor@test.local", models.UserRole.INSTRUCTOR, school.id)
+
+    level = models.Level(school_id=school.id, name="Delete Instructor Level")
+    db_session.add(level)
+    db_session.flush()
+    skill = models.Skill(level_id=level.id, name="Delete Instructor Skill")
+    db_session.add(skill)
+    db_session.flush()
+
+    scheduled = models.ScheduledEvaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        skill_id=skill.id,
+        target_date=date(2026, 3, 25),
+        requested_by_id=manager.id,
+        assigned_to_id=supervisor.id,
+        status=models.ScheduledEvaluationStatus.PENDING,
+    )
+    db_session.add(scheduled)
+    db_session.flush()
+
+    evaluation = models.Evaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        scheduled_evaluation_id=scheduled.id,
+        final_grade=2,
+        needs_reevaluation=True,
+    )
+    db_session.add(evaluation)
+    db_session.flush()
+
+    reevaluation = models.ReevaluationRequest(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        source_evaluation_id=evaluation.id,
+        status=models.ReevaluationStatus.OPEN,
+    )
+    db_session.add(reevaluation)
+    db_session.commit()
+
+    headers = auth_headers(client, "manager.delete.instructor@test.local")
+    delete_response = client.post(
+        f"/manager/users/{instructor.id}/delete",
+        headers=headers,
+        json={"mode": "delete_user_only", "confirm": True},
+    )
+    assert delete_response.status_code == 204
+
+    db_session.refresh(evaluation)
+    db_session.refresh(reevaluation)
+    db_session.refresh(scheduled)
+    assert evaluation.instructor_id is None
+    assert reevaluation.instructor_id is None
+    assert scheduled.instructor_id is None
+    assert db_session.get(models.Evaluation, evaluation.id) is not None
+    assert db_session.get(models.ReevaluationRequest, reevaluation.id) is not None
+    assert db_session.get(models.ScheduledEvaluation, scheduled.id) is not None
+
+    evaluations_response = client.get("/manager/evaluations", headers=headers)
+    assert evaluations_response.status_code == 200
+    evaluations_payload = evaluations_response.json()
+    assert evaluations_payload[0]["instructor_id"] is None
+    assert evaluations_payload[0]["instructor_name"] == "Instructor"
+    assert evaluations_payload[0]["instructor_role"] == "INSTRUCTOR"
+
+    reevaluations_response = client.get("/manager/reevaluations", headers=headers)
+    assert reevaluations_response.status_code == 200
+    reevaluations_payload = reevaluations_response.json()
+    assert reevaluations_payload[0]["instructor_id"] is None
+    assert reevaluations_payload[0]["instructor_name"] == "Instructor"
+
+    scheduled_response = client.get("/manager/scheduled-evaluations", headers=headers)
+    assert scheduled_response.status_code == 200
+    scheduled_payload = scheduled_response.json()
+    assert scheduled_payload[0]["instructor_id"] is None
+    assert scheduled_payload[0]["instructor_name"] == "Instructor"
+
+
+def test_manager_delete_user_only_preserves_supervisor_history_snapshots(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.delete.supervisor@test.local", models.UserRole.MANAGER, school.id)
+    supervisor = create_user(db_session, "Supervisor", "delete.supervisor@test.local", models.UserRole.SUPERVISOR, school.id)
+    instructor = create_user(db_session, "Instructor", "delete.supervisor.instructor@test.local", models.UserRole.INSTRUCTOR, school.id)
+
+    level = models.Level(school_id=school.id, name="Delete Supervisor Level")
+    db_session.add(level)
+    db_session.flush()
+    skill = models.Skill(level_id=level.id, name="Delete Supervisor Skill")
+    db_session.add(skill)
+    db_session.flush()
+
+    scheduled = models.ScheduledEvaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        skill_id=skill.id,
+        target_date=date(2026, 3, 26),
+        requested_by_id=supervisor.id,
+        assigned_to_id=supervisor.id,
+        status=models.ScheduledEvaluationStatus.PENDING,
+    )
+    db_session.add(scheduled)
+    db_session.flush()
+
+    evaluation = models.Evaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        final_grade=3,
+        needs_reevaluation=False,
+    )
+    db_session.add(evaluation)
+    db_session.flush()
+
+    reevaluation = models.ReevaluationRequest(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        source_evaluation_id=evaluation.id,
+        status=models.ReevaluationStatus.OPEN,
+    )
+    db_session.add(reevaluation)
+    db_session.commit()
+
+    headers = auth_headers(client, "manager.delete.supervisor@test.local")
+    delete_response = client.post(
+        f"/manager/users/{supervisor.id}/delete",
+        headers=headers,
+        json={"mode": "delete_user_only", "confirm": True},
+    )
+    assert delete_response.status_code == 204
+
+    db_session.refresh(evaluation)
+    db_session.refresh(reevaluation)
+    db_session.refresh(scheduled)
+    assert evaluation.supervisor_id is None
+    assert reevaluation.supervisor_id is None
+    assert scheduled.requested_by_id is None
+    assert scheduled.assigned_to_id is None
+
+    evaluations_response = client.get("/manager/evaluations", headers=headers)
+    assert evaluations_response.status_code == 200
+    evaluations_payload = evaluations_response.json()
+    assert evaluations_payload[0]["supervisor_id"] is None
+    assert evaluations_payload[0]["supervisor_name"] == "Supervisor"
+    assert evaluations_payload[0]["supervisor_role"] == "SUPERVISOR"
+
+    reevaluations_response = client.get("/manager/reevaluations", headers=headers)
+    assert reevaluations_response.status_code == 200
+    reevaluations_payload = reevaluations_response.json()
+    assert reevaluations_payload[0]["supervisor_id"] is None
+    assert reevaluations_payload[0]["supervisor_name"] == "Supervisor"
+
+    scheduled_response = client.get("/manager/scheduled-evaluations", headers=headers)
+    assert scheduled_response.status_code == 200
+    scheduled_payload = scheduled_response.json()
+    assert scheduled_payload[0]["requested_by_id"] is None
+    assert scheduled_payload[0]["requested_by_name"] == "Supervisor"
+    assert scheduled_payload[0]["assigned_to_id"] is None
+    assert scheduled_payload[0]["assigned_to_name"] == "Supervisor"
+
+
+def test_manager_can_delete_user_and_related_evaluations_destructively(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    create_user(db_session, "Manager", "manager.destructive@test.local", models.UserRole.MANAGER, school.id)
+    supervisor = create_user(db_session, "Supervisor", "destructive.supervisor@test.local", models.UserRole.SUPERVISOR, school.id)
+    instructor = create_user(db_session, "Instructor", "destructive.instructor@test.local", models.UserRole.INSTRUCTOR, school.id)
+
+    level = models.Level(school_id=school.id, name="Destructive Level")
+    db_session.add(level)
+    db_session.flush()
+    skill = models.Skill(level_id=level.id, name="Destructive Skill")
+    db_session.add(skill)
+    db_session.flush()
+
+    scheduled = models.ScheduledEvaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        skill_id=skill.id,
+        target_date=date(2026, 3, 27),
+        requested_by_id=supervisor.id,
+        assigned_to_id=supervisor.id,
+        status=models.ScheduledEvaluationStatus.PENDING,
+    )
+    db_session.add(scheduled)
+    db_session.flush()
+
+    evaluation = models.Evaluation(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        scheduled_evaluation_id=scheduled.id,
+        final_grade=2,
+        needs_reevaluation=True,
+    )
+    db_session.add(evaluation)
+    db_session.flush()
+
+    reevaluation = models.ReevaluationRequest(
+        school_id=school.id,
+        instructor_id=instructor.id,
+        supervisor_id=supervisor.id,
+        skill_id=skill.id,
+        source_evaluation_id=evaluation.id,
+        status=models.ReevaluationStatus.OPEN,
+    )
+    db_session.add(reevaluation)
+    db_session.commit()
+    evaluation_id = evaluation.id
+    reevaluation_id = reevaluation.id
+    scheduled_id = scheduled.id
+
+    headers = auth_headers(client, "manager.destructive@test.local")
+    delete_response = client.post(
+        f"/manager/users/{instructor.id}/delete",
+        headers=headers,
+        json={"mode": "delete_user_and_evaluations", "confirm": True},
+    )
+    assert delete_response.status_code == 204
+
+    assert db_session.get(models.User, instructor.id) is None
+    assert db_session.get(models.Evaluation, evaluation_id) is None
+    assert db_session.get(models.ReevaluationRequest, reevaluation_id) is None
+    assert db_session.get(models.ScheduledEvaluation, scheduled_id) is None
 
 
 def test_manager_can_create_update_and_delete_scheduled_evaluation(client: TestClient, db_session: Session):

@@ -77,6 +77,8 @@ class Skill(Base):
     level_id: Mapped[int] = mapped_column(ForeignKey("levels.id", ondelete="CASCADE"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    day_requirement: Mapped[str | None] = mapped_column(String(20))
+    is_milestone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -106,6 +108,7 @@ class SkillAttribute(Base):
 
     skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
     attribute_id: Mapped[int] = mapped_column(ForeignKey("attributes.id", ondelete="CASCADE"), primary_key=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     skill: Mapped["Skill"] = relationship(back_populates="skill_attributes")
     attribute: Mapped["Attribute"] = relationship()
@@ -119,8 +122,12 @@ class Evaluation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     school_id: Mapped[int] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
-    instructor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
-    supervisor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    instructor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    instructor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    instructor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
+    supervisor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    supervisor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    supervisor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
     skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id"), nullable=False, index=True)
     scheduled_evaluation_id: Mapped[int | None] = mapped_column(
         ForeignKey("scheduled_evaluations.id", ondelete="SET NULL"), nullable=True, index=True
@@ -134,8 +141,8 @@ class Evaluation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     school: Mapped["School"] = relationship()
-    instructor: Mapped["User"] = relationship(foreign_keys=[instructor_id])
-    supervisor: Mapped["User"] = relationship(foreign_keys=[supervisor_id])
+    instructor: Mapped["User | None"] = relationship(foreign_keys=[instructor_id])
+    supervisor: Mapped["User | None"] = relationship(foreign_keys=[supervisor_id])
     skill: Mapped["Skill"] = relationship()
     scheduled_evaluation: Mapped["ScheduledEvaluation | None"] = relationship()
     ratings: Mapped[list["EvaluationRating"]] = relationship(
@@ -185,8 +192,12 @@ class ReevaluationRequest(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     school_id: Mapped[int] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
-    instructor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
-    supervisor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True)
+    instructor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    instructor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    instructor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
+    supervisor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    supervisor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    supervisor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
     skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"), nullable=False, index=True)
     source_evaluation_id: Mapped[int | None] = mapped_column(ForeignKey("evaluations.id", ondelete="SET NULL"), nullable=True, index=True)
     status: Mapped[ReevaluationStatus] = mapped_column(
@@ -200,8 +211,8 @@ class ReevaluationRequest(Base):
     notes: Mapped[str | None] = mapped_column(Text)
 
     school: Mapped["School"] = relationship()
-    instructor: Mapped["User"] = relationship(foreign_keys=[instructor_id])
-    supervisor: Mapped["User"] = relationship(foreign_keys=[supervisor_id])
+    instructor: Mapped["User | None"] = relationship(foreign_keys=[instructor_id])
+    supervisor: Mapped["User | None"] = relationship(foreign_keys=[supervisor_id])
     skill: Mapped["Skill"] = relationship()
     source_evaluation: Mapped["Evaluation | None"] = relationship(
         foreign_keys=[source_evaluation_id],
@@ -214,11 +225,17 @@ class ScheduledEvaluation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     school_id: Mapped[int] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
-    instructor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    instructor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    instructor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    instructor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
     skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id", ondelete="RESTRICT"), nullable=False, index=True)
     target_date: Mapped[date] = mapped_column(Date(), nullable=False)
-    requested_by_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    requested_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    requested_by_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    requested_by_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
     assigned_to_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    assigned_to_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    assigned_to_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
     status: Mapped[ScheduledEvaluationStatus] = mapped_column(
         Enum(ScheduledEvaluationStatus, name="scheduled_evaluation_status"),
         nullable=False,
@@ -231,9 +248,9 @@ class ScheduledEvaluation(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     school: Mapped["School"] = relationship()
-    instructor: Mapped["User"] = relationship(foreign_keys=[instructor_id])
+    instructor: Mapped["User | None"] = relationship(foreign_keys=[instructor_id])
     skill: Mapped["Skill"] = relationship()
-    requested_by: Mapped["User"] = relationship(foreign_keys=[requested_by_id])
+    requested_by: Mapped["User | None"] = relationship(foreign_keys=[requested_by_id])
     assigned_to: Mapped["User | None"] = relationship(foreign_keys=[assigned_to_id])
 
 

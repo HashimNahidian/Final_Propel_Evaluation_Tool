@@ -31,6 +31,27 @@ from schemas import (
 )
 
 REEVALUATION_GRADE_THRESHOLD = 2
+DELETED_USER_LABEL = "Deleted User"
+
+
+def snapshot_user(user: User | None) -> tuple[str | None, UserRole | None]:
+    if not user:
+        return None, None
+    return user.full_name, user.role
+
+
+def display_user_name(user: User | None, fallback_name: str | None = None) -> str:
+    if user:
+        return user.full_name
+    if fallback_name:
+        return fallback_name
+    return DELETED_USER_LABEL
+
+
+def display_user_role(user: User | None, fallback_role: UserRole | None = None) -> UserRole | None:
+    if user:
+        return user.role
+    return fallback_role
 
 
 def ensure_user_role(db: Session, user_id: int, expected_role: UserRole, school_id: int) -> User:
@@ -168,6 +189,10 @@ def _create_reevaluation_request_if_missing(
     source_evaluation_id: int | None = None,
     notes: str | None = None,
 ) -> ReevaluationRequest:
+    instructor = db.get(User, instructor_id)
+    supervisor = db.get(User, supervisor_id) if supervisor_id is not None else None
+    instructor_name_snapshot, instructor_role_snapshot = snapshot_user(instructor)
+    supervisor_name_snapshot, supervisor_role_snapshot = snapshot_user(supervisor)
     existing = _get_open_reevaluation_request(db, instructor_id, skill_id)
     if existing:
         if source_evaluation_id is not None:
@@ -176,11 +201,23 @@ def _create_reevaluation_request_if_missing(
             existing.notes = notes
         if supervisor_id is not None:
             existing.supervisor_id = supervisor_id
+        if instructor_name_snapshot:
+            existing.instructor_name_snapshot = instructor_name_snapshot
+        if instructor_role_snapshot is not None:
+            existing.instructor_role_snapshot = instructor_role_snapshot
+        if supervisor_name_snapshot:
+            existing.supervisor_name_snapshot = supervisor_name_snapshot
+        if supervisor_role_snapshot is not None:
+            existing.supervisor_role_snapshot = supervisor_role_snapshot
         return existing
     request = ReevaluationRequest(
         school_id=school_id,
         instructor_id=instructor_id,
+        instructor_name_snapshot=instructor_name_snapshot,
+        instructor_role_snapshot=instructor_role_snapshot,
         supervisor_id=supervisor_id,
+        supervisor_name_snapshot=supervisor_name_snapshot,
+        supervisor_role_snapshot=supervisor_role_snapshot,
         skill_id=skill_id,
         source_evaluation_id=source_evaluation_id,
         notes=notes,
@@ -230,9 +267,9 @@ def reevaluation_request_row(request: ReevaluationRequest) -> ReevaluationReques
         id=request.id,
         school_id=request.school_id,
         instructor_id=request.instructor_id,
-        instructor_name=request.instructor.full_name,
+        instructor_name=display_user_name(request.instructor, request.instructor_name_snapshot),
         supervisor_id=request.supervisor_id,
-        supervisor_name=request.supervisor.full_name if request.supervisor else None,
+        supervisor_name=display_user_name(request.supervisor, request.supervisor_name_snapshot),
         skill_id=request.skill_id,
         skill_name=request.skill.name,
         source_evaluation_id=request.source_evaluation_id,
@@ -249,9 +286,11 @@ def evaluation_summary_row(evaluation: Evaluation) -> EvaluationSummaryOut:
     return EvaluationSummaryOut(
         id=evaluation.id,
         instructor_id=evaluation.instructor_id,
-        instructor_name=evaluation.instructor.full_name,
+        instructor_name=display_user_name(evaluation.instructor, evaluation.instructor_name_snapshot),
+        instructor_role=display_user_role(evaluation.instructor, evaluation.instructor_role_snapshot),
         supervisor_id=evaluation.supervisor_id,
-        supervisor_name=evaluation.supervisor.full_name,
+        supervisor_name=display_user_name(evaluation.supervisor, evaluation.supervisor_name_snapshot),
+        supervisor_role=display_user_role(evaluation.supervisor, evaluation.supervisor_role_snapshot),
         level_id=level.id,
         level_name=level.name,
         skill_id=evaluation.skill_id,
@@ -324,8 +363,8 @@ def evaluations_to_csv(evaluations: list[Evaluation]) -> str:
                     evaluation.id,
                     evaluation.created_at.isoformat(),
                     evaluation.updated_at.isoformat(),
-                    evaluation.instructor.full_name,
-                    evaluation.supervisor.full_name,
+                    display_user_name(evaluation.instructor, evaluation.instructor_name_snapshot),
+                    display_user_name(evaluation.supervisor, evaluation.supervisor_name_snapshot),
                     level.name,
                     evaluation.skill.name,
                     "",
@@ -343,8 +382,8 @@ def evaluations_to_csv(evaluations: list[Evaluation]) -> str:
                     evaluation.id,
                     evaluation.created_at.isoformat(),
                     evaluation.updated_at.isoformat(),
-                    evaluation.instructor.full_name,
-                    evaluation.supervisor.full_name,
+                    display_user_name(evaluation.instructor, evaluation.instructor_name_snapshot),
+                    display_user_name(evaluation.supervisor, evaluation.supervisor_name_snapshot),
                     level.name,
                     evaluation.skill.name,
                     rating.attribute.name,
@@ -362,16 +401,16 @@ def scheduled_evaluation_row(item: ScheduledEvaluation) -> ScheduledEvaluationOu
         id=item.id,
         school_id=item.school_id,
         instructor_id=item.instructor_id,
-        instructor_name=item.instructor.full_name,
+        instructor_name=display_user_name(item.instructor, item.instructor_name_snapshot),
         skill_id=item.skill_id,
         skill_name=item.skill.name,
         level_id=item.skill.level.id,
         level_name=item.skill.level.name,
         target_date=item.target_date,
         requested_by_id=item.requested_by_id,
-        requested_by_name=item.requested_by.full_name,
+        requested_by_name=display_user_name(item.requested_by, item.requested_by_name_snapshot),
         assigned_to_id=item.assigned_to_id,
-        assigned_to_name=item.assigned_to.full_name if item.assigned_to else None,
+        assigned_to_name=display_user_name(item.assigned_to, item.assigned_to_name_snapshot) if (item.assigned_to or item.assigned_to_name_snapshot) else None,
         status=item.status,
         notes=item.notes,
         created_at=item.created_at,
@@ -454,16 +493,26 @@ def create_scheduled_evaluation(
     requested_by_id: int,
     payload: ScheduledEvaluationCreate,
 ) -> ScheduledEvaluation:
-    ensure_user_role(db, payload.instructor_id, UserRole.INSTRUCTOR, school_id)
+    instructor = ensure_user_role(db, payload.instructor_id, UserRole.INSTRUCTOR, school_id)
+    requested_by = db.get(User, requested_by_id)
+    assigned_to = _ensure_schedule_assignment_user(db, user_id=payload.assigned_to_id, school_id=school_id)
+    instructor_name_snapshot, instructor_role_snapshot = snapshot_user(instructor)
+    requested_by_name_snapshot, requested_by_role_snapshot = snapshot_user(requested_by)
+    assigned_to_name_snapshot, assigned_to_role_snapshot = snapshot_user(assigned_to)
     ensure_skill_in_school(db, payload.skill_id, school_id)
-    _ensure_schedule_assignment_user(db, user_id=payload.assigned_to_id, school_id=school_id)
     item = ScheduledEvaluation(
         school_id=school_id,
         instructor_id=payload.instructor_id,
+        instructor_name_snapshot=instructor_name_snapshot,
+        instructor_role_snapshot=instructor_role_snapshot,
         skill_id=payload.skill_id,
         target_date=payload.target_date,
         requested_by_id=requested_by_id,
+        requested_by_name_snapshot=requested_by_name_snapshot,
+        requested_by_role_snapshot=requested_by_role_snapshot,
         assigned_to_id=payload.assigned_to_id,
+        assigned_to_name_snapshot=assigned_to_name_snapshot,
+        assigned_to_role_snapshot=assigned_to_role_snapshot,
         status=payload.status,
         notes=payload.notes,
     )
@@ -479,8 +528,11 @@ def assign_scheduled_evaluation(
     schedule: ScheduledEvaluation,
     assigned_to_id: int | None,
 ) -> ScheduledEvaluation:
-    _ensure_schedule_assignment_user(db, user_id=assigned_to_id, school_id=schedule.school_id)
+    assigned_to = _ensure_schedule_assignment_user(db, user_id=assigned_to_id, school_id=schedule.school_id)
+    assigned_to_name_snapshot, assigned_to_role_snapshot = snapshot_user(assigned_to)
     schedule.assigned_to_id = assigned_to_id
+    schedule.assigned_to_name_snapshot = assigned_to_name_snapshot
+    schedule.assigned_to_role_snapshot = assigned_to_role_snapshot
     return schedule
 
 
@@ -491,7 +543,8 @@ def update_scheduled_evaluation(
 ) -> ScheduledEvaluation:
     updates = payload.model_dump(exclude_unset=True)
     if "instructor_id" in updates and updates["instructor_id"] is not None:
-        ensure_user_role(db, updates["instructor_id"], UserRole.INSTRUCTOR, schedule.school_id)
+        instructor = ensure_user_role(db, updates["instructor_id"], UserRole.INSTRUCTOR, schedule.school_id)
+        schedule.instructor_name_snapshot, schedule.instructor_role_snapshot = snapshot_user(instructor)
     if "skill_id" in updates and updates["skill_id"] is not None:
         ensure_skill_in_school(db, updates["skill_id"], schedule.school_id)
     if "assigned_to_id" in updates:

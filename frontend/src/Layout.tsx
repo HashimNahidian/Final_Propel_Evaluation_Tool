@@ -49,7 +49,7 @@ export function Layout() {
               </NavLink>
             </>
           ) : (
-            user?.role && (
+            user?.role && user.role !== "MANAGER" && user.role !== "INSTRUCTOR" && (
               <NavLink
                 to={ROLE_PATH[user.role]}
                 className={({ isActive }) => `topnav-link${isActive ? " active" : ""}`}

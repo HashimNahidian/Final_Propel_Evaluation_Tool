@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from email.message import EmailMessage
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import asc, desc, select
+from sqlalchemy import asc, delete, desc, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -12,11 +12,14 @@ from config import settings
 from db import get_db
 from deps import require_roles
 from models import (
+    AuditLog,
     Attribute,
     Evaluation,
     Level,
+    RefreshToken,
     ReevaluationRequest,
     ReevaluationStatus,
+    ScheduledEvaluation,
     ScheduledEvaluationStatus,
     Skill,
     SkillAttribute,
@@ -42,6 +45,7 @@ from schemas import (
     SkillOut,
     SkillUpdate,
     UserCreate,
+    UserDeleteRequest,
     UserOut,
     UserUpdate,
     ExportEmailRequest,
@@ -80,11 +84,143 @@ def _normalize_email(value: str | None) -> str | None:
     return cleaned or None
 
 
+def _get_managed_user_or_404(db: Session, *, user_id: int, school_id: int) -> User:
+    user = db.scalar(select(User).where(User.id == user_id))
+    if not user:
+        raise HTTPException(status_code=404, detail="User does not exist")
+    if user.school_id != school_id:
+        raise HTTPException(status_code=404, detail="User belongs to a different school")
+    return user
+
+
+def _guard_user_removal(*, target_user: User, current_user: User) -> None:
+    if target_user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot remove your own account")
+
+
+def _archive_user(db: Session, *, user: User) -> User:
+    user.is_active = False
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _unarchive_user(db: Session, *, user: User) -> User:
+    user.is_active = True
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _delete_user_preserving_history(db: Session, *, user: User) -> None:
+    db.execute(
+        update(Evaluation)
+        .where(Evaluation.instructor_id == user.id)
+        .values(
+            instructor_id=None,
+            instructor_name_snapshot=user.full_name,
+            instructor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(Evaluation)
+        .where(Evaluation.supervisor_id == user.id)
+        .values(
+            supervisor_id=None,
+            supervisor_name_snapshot=user.full_name,
+            supervisor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(ReevaluationRequest)
+        .where(ReevaluationRequest.instructor_id == user.id)
+        .values(
+            instructor_id=None,
+            instructor_name_snapshot=user.full_name,
+            instructor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(ReevaluationRequest)
+        .where(ReevaluationRequest.supervisor_id == user.id)
+        .values(
+            supervisor_id=None,
+            supervisor_name_snapshot=user.full_name,
+            supervisor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(ScheduledEvaluation)
+        .where(ScheduledEvaluation.instructor_id == user.id)
+        .values(
+            instructor_id=None,
+            instructor_name_snapshot=user.full_name,
+            instructor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(ScheduledEvaluation)
+        .where(ScheduledEvaluation.requested_by_id == user.id)
+        .values(
+            requested_by_id=None,
+            requested_by_name_snapshot=user.full_name,
+            requested_by_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(ScheduledEvaluation)
+        .where(ScheduledEvaluation.assigned_to_id == user.id)
+        .values(
+            assigned_to_id=None,
+            assigned_to_name_snapshot=user.full_name,
+            assigned_to_role_snapshot=user.role,
+        )
+    )
+    db.execute(update(AuditLog).where(AuditLog.user_id == user.id).values(user_id=None))
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    db.delete(user)
+
+
+def _delete_user_and_related_evaluations(db: Session, *, user: User) -> None:
+    evaluation_ids = db.scalars(
+        select(Evaluation.id).where(
+            (Evaluation.instructor_id == user.id) | (Evaluation.supervisor_id == user.id)
+        )
+    ).all()
+    if evaluation_ids:
+        db.execute(
+            delete(ReevaluationRequest).where(
+                (ReevaluationRequest.source_evaluation_id.in_(evaluation_ids))
+                | (ReevaluationRequest.instructor_id == user.id)
+                | (ReevaluationRequest.supervisor_id == user.id)
+            )
+        )
+        db.execute(delete(Evaluation).where(Evaluation.id.in_(evaluation_ids)))
+    else:
+        db.execute(
+            delete(ReevaluationRequest).where(
+                (ReevaluationRequest.instructor_id == user.id) | (ReevaluationRequest.supervisor_id == user.id)
+            )
+        )
+    db.execute(
+        delete(ScheduledEvaluation).where(
+            (ScheduledEvaluation.instructor_id == user.id)
+            | (ScheduledEvaluation.requested_by_id == user.id)
+            | (ScheduledEvaluation.assigned_to_id == user.id)
+        )
+    )
+    db.execute(update(AuditLog).where(AuditLog.user_id == user.id).values(user_id=None))
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    db.delete(user)
+
+
 def apply_evaluation_filters(
     stmt,
     *,
     instructor_id: int | None = None,
     supervisor_id: int | None = None,
+    level_id: int | None = None,
     skill_id: int | None = None,
     final_grade: int | None = None,
     needs_reevaluation: bool | None = None,
@@ -96,6 +232,8 @@ def apply_evaluation_filters(
         filters.append(Evaluation.instructor_id == instructor_id)
     if supervisor_id:
         filters.append(Evaluation.supervisor_id == supervisor_id)
+    if level_id:
+        filters.append(Skill.level_id == level_id)
     if skill_id:
         filters.append(Evaluation.skill_id == skill_id)
     if final_grade is not None:
@@ -163,12 +301,14 @@ def send_csv_email(recipients: list[str], subject: str, message: str, csv_text: 
 
 @router.get("/users", response_model=list[UserOut], dependencies=[manager_guard])
 def list_users(
+    include_inactive: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.MANAGER)),
 ) -> list[User]:
-    return db.scalars(
-        select(User).where(User.school_id == current_user.school_id).order_by(User.full_name.asc())
-    ).all()
+    stmt = select(User).where(User.school_id == current_user.school_id)
+    if not include_inactive:
+        stmt = stmt.where(User.is_active.is_(True))
+    return db.scalars(stmt.order_by(User.full_name.asc())).all()
 
 
 @router.post("/users", response_model=UserOut, dependencies=[manager_guard])
@@ -216,9 +356,7 @@ def update_user(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.MANAGER)),
 ) -> User:
-    user = db.scalar(select(User).where(User.id == user_id, User.school_id == current_user.school_id))
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
 
     updates = payload.model_dump(exclude_unset=True)
     if "username" in updates:
@@ -259,19 +397,45 @@ def update_user(
     return user
 
 
-@router.delete("/users/{user_id}", status_code=204, dependencies=[manager_guard])
-def delete_user(
+@router.post("/users/{user_id}/archive", response_model=UserOut, dependencies=[manager_guard])
+def archive_user(
     user_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.MANAGER)),
-) -> None:
-    user = db.scalar(select(User).where(User.id == user_id, User.school_id == current_user.school_id))
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+) -> User:
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
+    _guard_user_removal(target_user=user, current_user=current_user)
+    return _archive_user(db, user=user)
+
+
+@router.post("/users/{user_id}/unarchive", response_model=UserOut, dependencies=[manager_guard])
+def unarchive_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> User:
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+        return _unarchive_user(db, user=user)
+    return _unarchive_user(db, user=user)
+
+
+@router.post("/users/{user_id}/delete", status_code=204, dependencies=[manager_guard])
+def delete_user_with_mode(
+    user_id: int,
+    payload: UserDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> None:
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
+    _guard_user_removal(target_user=user, current_user=current_user)
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="Delete confirmation is required")
     try:
-        db.delete(user)
+        if payload.mode == "delete_user_only":
+            _delete_user_preserving_history(db, user=user)
+        else:
+            _delete_user_and_related_evaluations(db, user=user)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -279,6 +443,17 @@ def delete_user(
             status_code=400,
             detail="User cannot be deleted because they are referenced by existing records",
         ) from exc
+
+
+@router.delete("/users/{user_id}", status_code=204, dependencies=[manager_guard])
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> None:
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
+    _guard_user_removal(target_user=user, current_user=current_user)
+    _archive_user(db, user=user)
 
 
 # ── Levels ────────────────────────────────────────────────────────────────────
@@ -357,6 +532,7 @@ def delete_level(
 @router.get("/skills", response_model=list[SkillOut], dependencies=[manager_guard])
 def list_skills(
     level_id: int | None = None,
+    include_inactive: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.MANAGER)),
 ) -> list[Skill]:
@@ -366,11 +542,12 @@ def list_skills(
         .where(
             Level.school_id == current_user.school_id,
             Level.is_active.is_(True),
-            Skill.is_active.is_(True),
         )
     )
     if level_id:
         stmt = stmt.where(Skill.level_id == level_id)
+    if not include_inactive:
+        stmt = stmt.where(Skill.is_active.is_(True))
     return db.scalars(stmt.order_by(Skill.sort_order.asc(), Skill.name.asc())).all()
 
 
@@ -393,6 +570,8 @@ def create_skill(
         level_id=payload.level_id,
         name=payload.name.strip(),
         sort_order=payload.sort_order,
+        day_requirement=payload.day_requirement,
+        is_milestone=payload.is_milestone,
     )
     db.add(skill)
     db.commit()
@@ -412,7 +591,6 @@ def update_skill(
         .join(Level, Skill.level_id == Level.id)
         .where(
             Skill.id == skill_id,
-            Skill.is_active.is_(True),
             Level.school_id == current_user.school_id,
             Level.is_active.is_(True),
         )
@@ -446,7 +624,6 @@ def delete_skill(
         .join(Level, Skill.level_id == Level.id)
         .where(
             Skill.id == skill_id,
-            Skill.is_active.is_(True),
             Level.school_id == current_user.school_id,
             Level.is_active.is_(True),
         )
@@ -481,7 +658,7 @@ def list_skill_attributes(
         select(Attribute)
         .join(SkillAttribute, Attribute.id == SkillAttribute.attribute_id)
         .where(SkillAttribute.skill_id == skill_id, Attribute.is_active.is_(True))
-        .order_by(Attribute.sort_order.asc(), Attribute.name.asc())
+        .order_by(SkillAttribute.sort_order.asc(), Attribute.sort_order.asc(), Attribute.name.asc())
     ).all()
 
 
@@ -521,7 +698,13 @@ def add_skill_attribute(
     )
     if existing:
         raise HTTPException(status_code=400, detail="Attribute already linked to this skill")
-    db.add(SkillAttribute(skill_id=skill_id, attribute_id=payload.attribute_id))
+    db.add(
+        SkillAttribute(
+            skill_id=skill_id,
+            attribute_id=payload.attribute_id,
+            sort_order=payload.sort_order,
+        )
+    )
     db.commit()
 
 
@@ -768,6 +951,7 @@ def delete_manager_scheduled_evaluation(
 def list_evaluations(
     instructor_id: int | None = None,
     supervisor_id: int | None = None,
+    level_id: int | None = None,
     skill_id: int | None = None,
     final_grade: int | None = Query(default=None, ge=1, le=5),
     needs_reevaluation: bool | None = None,
@@ -785,6 +969,7 @@ def list_evaluations(
         stmt,
         instructor_id=instructor_id,
         supervisor_id=supervisor_id,
+        level_id=level_id,
         skill_id=skill_id,
         final_grade=final_grade,
         needs_reevaluation=needs_reevaluation,
@@ -870,6 +1055,7 @@ def complete_reevaluation(
 def export_evaluations_csv(
     instructor_id: int | None = None,
     supervisor_id: int | None = None,
+    level_id: int | None = None,
     skill_id: int | None = None,
     final_grade: int | None = Query(default=None, ge=1, le=5),
     needs_reevaluation: bool | None = None,
@@ -887,6 +1073,7 @@ def export_evaluations_csv(
         stmt,
         instructor_id=instructor_id,
         supervisor_id=supervisor_id,
+        level_id=level_id,
         skill_id=skill_id,
         final_grade=final_grade,
         needs_reevaluation=needs_reevaluation,
@@ -917,6 +1104,7 @@ def email_evaluations_csv(
             stmt,
             instructor_id=filters.instructor_id,
             supervisor_id=filters.supervisor_id,
+            level_id=filters.level_id,
             skill_id=filters.skill_id,
             final_grade=filters.final_grade,
             needs_reevaluation=filters.needs_reevaluation,

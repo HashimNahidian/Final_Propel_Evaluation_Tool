@@ -1,4 +1,5 @@
 export type UserRole = "MANAGER" | "SUPERVISOR" | "INSTRUCTOR";
+export type UserDeleteMode = "delete_user_only" | "delete_user_and_evaluations";
 
 export type User = {
   id: number;
@@ -29,6 +30,8 @@ export type Skill = {
   level_id: number;
   name: string;
   sort_order: number;
+  day_requirement?: string | null;
+  is_milestone?: boolean;
   is_active: boolean;
 };
 
@@ -43,10 +46,12 @@ export type Attribute = {
 
 export type EvaluationSummary = {
   id: number;
-  instructor_id: number;
+  instructor_id: number | null;
   instructor_name: string;
-  supervisor_id: number;
+  instructor_role?: UserRole | null;
+  supervisor_id: number | null;
   supervisor_name: string;
+  supervisor_role?: UserRole | null;
   level_id: number;
   level_name: string;
   skill_id: number;
@@ -78,7 +83,7 @@ export type ScheduledEvaluationStatus = "PENDING" | "IN_PROGRESS" | "COMPLETED" 
 export type ReevaluationRequest = {
   id: number;
   school_id: number;
-  instructor_id: number;
+  instructor_id: number | null;
   instructor_name: string;
   supervisor_id: number | null;
   supervisor_name: string | null;
@@ -95,14 +100,14 @@ export type ReevaluationRequest = {
 export type ScheduledEvaluation = {
   id: number;
   school_id: number;
-  instructor_id: number;
+  instructor_id: number | null;
   instructor_name: string;
   skill_id: number;
   skill_name: string;
   level_id: number;
   level_name: string;
   target_date: string;
-  requested_by_id: number;
+  requested_by_id: number | null;
   requested_by_name: string;
   assigned_to_id: number | null;
   assigned_to_name: string | null;
