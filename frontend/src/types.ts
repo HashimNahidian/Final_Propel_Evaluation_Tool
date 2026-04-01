@@ -1,5 +1,7 @@
 export type UserRole = "MANAGER" | "SUPERVISOR" | "INSTRUCTOR";
 export type UserDeleteMode = "delete_user_only" | "delete_user_and_evaluations";
+export type AttendanceStatus = "PRESENT" | "LATE" | "ABSENT";
+export type AttendanceDerivedStatus = AttendanceStatus | "NOT_SCHEDULED";
 
 export type User = {
   id: number;
@@ -116,4 +118,32 @@ export type ScheduledEvaluation = {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+};
+
+export type AttendanceRecord = {
+  id: number;
+  school_id: number;
+  attendance_date: string;
+  instructor_id: number | null;
+  instructor_name: string;
+  supervisor_id: number | null;
+  supervisor_name: string | null;
+  status: AttendanceStatus;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AttendanceRosterRow = {
+  attendance_date: string;
+  record_id?: number | null;
+  instructor_id: number;
+  instructor_name: string;
+  supervisor_id?: number | null;
+  supervisor_name?: string | null;
+  status?: AttendanceStatus | null;
+  derived_status: AttendanceDerivedStatus;
+  notes?: string | null;
+  updated_at?: string | null;
+  can_edit: boolean;
 };

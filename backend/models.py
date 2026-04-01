@@ -48,6 +48,11 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     phone: Mapped[str | None] = mapped_column(String(25))
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_failed_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="user_role"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -187,6 +192,12 @@ class ScheduledEvaluationStatus(str, enum.Enum):
     CANCELED = "CANCELED"
 
 
+class AttendanceStatus(str, enum.Enum):
+    PRESENT = "PRESENT"
+    LATE = "LATE"
+    ABSENT = "ABSENT"
+
+
 class ReevaluationRequest(Base):
     __tablename__ = "reevaluation_requests"
 
@@ -254,6 +265,31 @@ class ScheduledEvaluation(Base):
     assigned_to: Mapped["User | None"] = relationship(foreign_keys=[assigned_to_id])
 
 
+class AttendanceRecord(Base):
+    __tablename__ = "attendance_records"
+    __table_args__ = (
+        UniqueConstraint("school_id", "attendance_date", "instructor_id", name="uq_attendance_school_date_instructor"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    school_id: Mapped[int] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
+    attendance_date: Mapped[date] = mapped_column(Date(), nullable=False, index=True)
+    instructor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    instructor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    instructor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
+    supervisor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    supervisor_name_snapshot: Mapped[str | None] = mapped_column(String(255))
+    supervisor_role_snapshot: Mapped[UserRole | None] = mapped_column(Enum(UserRole, name="user_role"))
+    status: Mapped[AttendanceStatus] = mapped_column(Enum(AttendanceStatus, name="attendance_status"), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    school: Mapped["School"] = relationship()
+    instructor: Mapped["User | None"] = relationship(foreign_keys=[instructor_id])
+    supervisor: Mapped["User | None"] = relationship(foreign_keys=[supervisor_id])
+
+
 class RefreshToken(Base):
     __tablename__ = "refresh_tokens"
 
@@ -265,6 +301,21 @@ class RefreshToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     user: Mapped["User"] = relationship()
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    username_identifier: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    source_ip: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    was_successful: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    failure_reason: Mapped[str | None] = mapped_column(String(50))
+    is_suspicious: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+    user: Mapped["User | None"] = relationship()
 
 
 class AuditLog(Base):

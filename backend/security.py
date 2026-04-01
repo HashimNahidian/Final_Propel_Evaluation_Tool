@@ -33,13 +33,13 @@ def _encode_token(payload: dict) -> str:
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 
-def create_access_token(user_id: int, role: UserRole) -> str:
+def create_access_token(user_id: int, role: UserRole, token_version: int) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": str(user_id), "role": role.value, "exp": expire, "type": "access"}
+    payload = {"sub": str(user_id), "role": role.value, "exp": expire, "type": "access", "ver": token_version}
     return _encode_token(payload)
 
 
-def create_refresh_token(user_id: int, role: UserRole) -> tuple[str, str, datetime]:
+def create_refresh_token(user_id: int, role: UserRole, token_version: int) -> tuple[str, str, datetime]:
     jti = uuid.uuid4().hex
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.refresh_token_expire_minutes)
     payload = {
@@ -48,6 +48,7 @@ def create_refresh_token(user_id: int, role: UserRole) -> tuple[str, str, dateti
         "exp": expire,
         "type": "refresh",
         "jti": jti,
+        "ver": token_version,
     }
     return _encode_token(payload), jti, expire
 

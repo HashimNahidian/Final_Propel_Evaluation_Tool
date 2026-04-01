@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from models import (
     Attribute,
+    AttendanceRecord,
+    AttendanceStatus,
     Evaluation,
     EvaluationRating,
     Level,
@@ -21,6 +23,9 @@ from models import (
     UserRole,
 )
 from schemas import (
+    AttendanceDerivedStatus,
+    AttendanceRecordOut,
+    AttendanceRosterRowOut,
     EvaluationDetailOut,
     EvaluationSummaryOut,
     ReevaluationRequestOut,
@@ -417,6 +422,287 @@ def scheduled_evaluation_row(item: ScheduledEvaluation) -> ScheduledEvaluationOu
         updated_at=item.updated_at,
         completed_at=item.completed_at,
     )
+
+
+def attendance_record_row(item: AttendanceRecord) -> AttendanceRecordOut:
+    return AttendanceRecordOut(
+        id=item.id,
+        school_id=item.school_id,
+        attendance_date=item.attendance_date,
+        instructor_id=item.instructor_id,
+        instructor_name=display_user_name(item.instructor, item.instructor_name_snapshot),
+        supervisor_id=item.supervisor_id,
+        supervisor_name=(
+            display_user_name(item.supervisor, item.supervisor_name_snapshot)
+            if (item.supervisor or item.supervisor_name_snapshot)
+            else None
+        ),
+        status=item.status,
+        notes=item.notes,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def attendance_record_query(school_id: int):
+    return (
+        select(AttendanceRecord)
+        .where(AttendanceRecord.school_id == school_id)
+        .options(
+            joinedload(AttendanceRecord.instructor),
+            joinedload(AttendanceRecord.supervisor),
+        )
+        .order_by(AttendanceRecord.attendance_date.desc(), AttendanceRecord.updated_at.desc(), AttendanceRecord.id.desc())
+    )
+
+
+def get_attendance_record_or_404(db: Session, record_id: int, school_id: int) -> AttendanceRecord:
+    item = db.scalar(attendance_record_query(school_id).where(AttendanceRecord.id == record_id))
+    if not item:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    return item
+
+
+def build_supervisor_attendance_roster(
+    db: Session,
+    *,
+    school_id: int,
+    supervisor_id: int,
+    attendance_date: date,
+) -> list[AttendanceRosterRowOut]:
+    instructors = db.scalars(
+        select(User)
+        .where(
+            User.school_id == school_id,
+            User.role == UserRole.INSTRUCTOR,
+            User.is_active.is_(True),
+        )
+        .order_by(User.full_name.asc())
+    ).all()
+    records = db.scalars(
+        attendance_record_query(school_id).where(AttendanceRecord.attendance_date == attendance_date)
+    ).all()
+    record_map = {item.instructor_id: item for item in records if item.instructor_id is not None}
+
+    rows: list[AttendanceRosterRowOut] = []
+    for instructor in instructors:
+        item = record_map.get(instructor.id)
+        if item is None:
+            rows.append(
+                AttendanceRosterRowOut(
+                    attendance_date=attendance_date,
+                    instructor_id=instructor.id,
+                    instructor_name=instructor.full_name,
+                    derived_status=AttendanceDerivedStatus.NOT_SCHEDULED,
+                    can_edit=True,
+                )
+            )
+            continue
+
+        supervisor_name = (
+            display_user_name(item.supervisor, item.supervisor_name_snapshot)
+            if (item.supervisor or item.supervisor_name_snapshot)
+            else None
+        )
+        rows.append(
+            AttendanceRosterRowOut(
+                attendance_date=attendance_date,
+                record_id=item.id,
+                instructor_id=instructor.id,
+                instructor_name=instructor.full_name,
+                supervisor_id=item.supervisor_id,
+                supervisor_name=supervisor_name,
+                status=item.status,
+                derived_status=AttendanceDerivedStatus(item.status.value),
+                notes=item.notes,
+                updated_at=item.updated_at,
+                can_edit=item.supervisor_id in {None, supervisor_id},
+            )
+        )
+    return rows
+
+
+def upsert_supervisor_attendance(
+    db: Session,
+    *,
+    school_id: int,
+    supervisor: User,
+    attendance_date: date,
+    entries: list[tuple[int, AttendanceStatus | None, str | None]],
+) -> list[AttendanceRecordOut]:
+    seen: set[int] = set()
+    for instructor_id, _, _ in entries:
+        if instructor_id in seen:
+            raise HTTPException(status_code=400, detail="Duplicate instructor attendance entries are not allowed")
+        seen.add(instructor_id)
+
+    existing_rows = db.scalars(
+        attendance_record_query(school_id).where(AttendanceRecord.attendance_date == attendance_date)
+    ).all()
+    existing_map = {item.instructor_id: item for item in existing_rows if item.instructor_id is not None}
+    supervisor_name_snapshot, supervisor_role_snapshot = snapshot_user(supervisor)
+    touched_ids: list[int] = []
+
+    for instructor_id, status, notes in entries:
+        instructor = ensure_user_role(db, instructor_id, UserRole.INSTRUCTOR, school_id)
+        current = existing_map.get(instructor_id)
+
+        if status is None:
+            if current and current.supervisor_id == supervisor.id:
+                db.delete(current)
+            continue
+
+        clean_notes = notes.strip() if notes else None
+        if current and current.supervisor_id not in {None, supervisor.id}:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Attendance for {instructor.full_name} on {attendance_date.isoformat()} was already marked by another supervisor",
+            )
+
+        if current is None:
+            instructor_name_snapshot, instructor_role_snapshot = snapshot_user(instructor)
+            current = AttendanceRecord(
+                school_id=school_id,
+                attendance_date=attendance_date,
+                instructor_id=instructor.id,
+                instructor_name_snapshot=instructor_name_snapshot,
+                instructor_role_snapshot=instructor_role_snapshot,
+                supervisor_id=supervisor.id,
+                supervisor_name_snapshot=supervisor_name_snapshot,
+                supervisor_role_snapshot=supervisor_role_snapshot,
+                status=status,
+                notes=clean_notes,
+            )
+            db.add(current)
+            db.flush()
+        else:
+            current.instructor_name_snapshot, current.instructor_role_snapshot = snapshot_user(instructor)
+            current.supervisor_id = supervisor.id
+            current.supervisor_name_snapshot = supervisor_name_snapshot
+            current.supervisor_role_snapshot = supervisor_role_snapshot
+            current.status = status
+            current.notes = clean_notes
+            current.updated_at = datetime.now(timezone.utc)
+        touched_ids.append(current.id)
+
+    db.commit()
+    if not touched_ids:
+        return []
+    updated = db.scalars(
+        attendance_record_query(school_id).where(AttendanceRecord.id.in_(touched_ids))
+    ).all()
+    return [attendance_record_row(item) for item in updated]
+
+
+def update_attendance_record_as_manager(
+    db: Session,
+    *,
+    record: AttendanceRecord,
+    status: AttendanceStatus | None,
+    notes: str | None,
+) -> AttendanceRecord | None:
+    if status is None:
+        db.delete(record)
+        db.commit()
+        return None
+    record.status = status
+    record.notes = notes.strip() if notes else None
+    record.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return get_attendance_record_or_404(db, record.id, record.school_id)
+
+
+def list_derived_attendance_rows(
+    db: Session,
+    *,
+    school_id: int,
+    date_from: date,
+    date_to: date,
+    instructor_id: int | None = None,
+    supervisor_id: int | None = None,
+    status: str | None = None,
+) -> list[AttendanceRosterRowOut]:
+    if date_to < date_from:
+        raise HTTPException(status_code=400, detail="date_to must be on or after date_from")
+
+    instructors_stmt = (
+        select(User)
+        .where(
+            User.school_id == school_id,
+            User.role == UserRole.INSTRUCTOR,
+            User.is_active.is_(True),
+        )
+        .order_by(User.full_name.asc())
+    )
+    if instructor_id is not None:
+        instructors_stmt = instructors_stmt.where(User.id == instructor_id)
+    instructors = db.scalars(instructors_stmt).all()
+
+    records_stmt = attendance_record_query(school_id).where(
+        AttendanceRecord.attendance_date >= date_from,
+        AttendanceRecord.attendance_date <= date_to,
+    )
+    if instructor_id is not None:
+        records_stmt = records_stmt.where(AttendanceRecord.instructor_id == instructor_id)
+    if supervisor_id is not None:
+        records_stmt = records_stmt.where(AttendanceRecord.supervisor_id == supervisor_id)
+    if status and status != AttendanceDerivedStatus.NOT_SCHEDULED.value:
+        records_stmt = records_stmt.where(AttendanceRecord.status == AttendanceStatus(status))
+    records = db.scalars(records_stmt).all()
+    record_map = {
+        (item.attendance_date, item.instructor_id): item
+        for item in records
+        if item.instructor_id is not None
+    }
+
+    rows: list[AttendanceRosterRowOut] = []
+    current = date_from
+    while current <= date_to:
+        for instructor in instructors:
+            item = record_map.get((current, instructor.id))
+            if item is None:
+                if supervisor_id is not None:
+                    continue
+                if status not in {None, "", AttendanceDerivedStatus.NOT_SCHEDULED.value}:
+                    continue
+                rows.append(
+                    AttendanceRosterRowOut(
+                        attendance_date=current,
+                        instructor_id=instructor.id,
+                        instructor_name=instructor.full_name,
+                        derived_status=AttendanceDerivedStatus.NOT_SCHEDULED,
+                        can_edit=False,
+                    )
+                )
+                continue
+
+            if status == AttendanceDerivedStatus.NOT_SCHEDULED.value:
+                continue
+            supervisor_name = (
+                display_user_name(item.supervisor, item.supervisor_name_snapshot)
+                if (item.supervisor or item.supervisor_name_snapshot)
+                else None
+            )
+            rows.append(
+                AttendanceRosterRowOut(
+                    attendance_date=current,
+                    record_id=item.id,
+                    instructor_id=instructor.id,
+                    instructor_name=display_user_name(item.instructor, item.instructor_name_snapshot),
+                    supervisor_id=item.supervisor_id,
+                    supervisor_name=supervisor_name,
+                    status=item.status,
+                    derived_status=AttendanceDerivedStatus(item.status.value),
+                    notes=item.notes,
+                    updated_at=item.updated_at,
+                    can_edit=False,
+                )
+            )
+        current += timedelta(days=1)
+
+    rows.sort(key=lambda item: item.instructor_name.lower())
+    rows.sort(key=lambda item: item.attendance_date, reverse=True)
+    return rows
 
 
 def scheduled_evaluation_query(school_id: int):

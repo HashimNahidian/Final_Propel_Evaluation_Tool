@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 os.environ["ENABLE_AUDIT_LOG"] = "false"
 os.environ["APP_ENV"] = "testing"
+os.environ["ALLOW_BOOTSTRAP_MANAGER"] = "true"
 
 from db import Base, get_db  # noqa: E402
 from main import app  # noqa: E402

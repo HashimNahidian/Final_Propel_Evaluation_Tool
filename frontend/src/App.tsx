@@ -3,7 +3,9 @@ import { AuthProvider } from "./auth";
 import { Layout } from "./Layout";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { LoginPage } from "./pages/LoginPage";
+import { ManagerAttendancePage } from "./pages/ManagerAttendancePage";
 import { ManagerPage } from "./pages/ManagerPage";
+import { SupervisorAttendancePage } from "./pages/SupervisorAttendancePage";
 import { SupervisorPage } from "./pages/SupervisorPage";
 import { SupervisorEvaluationsPage } from "./pages/SupervisorEvaluationsPage";
 import { InstructorPage } from "./pages/InstructorPage";
@@ -20,6 +22,14 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={["MANAGER"]}>
                   <ManagerPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/manager/attendance"
+              element={
+                <ProtectedRoute allowedRoles={["MANAGER"]}>
+                  <ManagerAttendancePage />
                 </ProtectedRoute>
               }
             />
@@ -44,6 +54,14 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={["SUPERVISOR"]}>
                   <SupervisorEvaluationsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/supervisor/attendance"
+              element={
+                <ProtectedRoute allowedRoles={["SUPERVISOR"]}>
+                  <SupervisorAttendancePage />
                 </ProtectedRoute>
               }
             />

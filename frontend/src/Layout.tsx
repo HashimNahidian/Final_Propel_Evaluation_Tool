@@ -33,7 +33,23 @@ export function Layout() {
         </div>
 
         <nav className="topbar-nav">
-          {user?.role === "SUPERVISOR" ? (
+          {user?.role === "MANAGER" ? (
+            <>
+              <NavLink
+                to="/manager"
+                className={({ isActive }) => `topnav-link${isActive ? " active" : ""}`}
+                end
+              >
+                Dashboard
+              </NavLink>
+              <NavLink
+                to="/manager/attendance"
+                className={({ isActive }) => `topnav-link${isActive ? " active" : ""}`}
+              >
+                Attendance
+              </NavLink>
+            </>
+          ) : user?.role === "SUPERVISOR" ? (
             <>
               <NavLink
                 to="/supervisor/evaluations"
@@ -47,9 +63,15 @@ export function Layout() {
               >
                 Create Eval
               </NavLink>
+              <NavLink
+                to="/supervisor/attendance"
+                className={({ isActive }) => `topnav-link${isActive ? " active" : ""}`}
+              >
+                Attendance
+              </NavLink>
             </>
           ) : (
-            user?.role && user.role !== "MANAGER" && user.role !== "INSTRUCTOR" && (
+            user?.role && user.role !== "INSTRUCTOR" && (
               <NavLink
                 to={ROLE_PATH[user.role]}
                 className={({ isActive }) => `topnav-link${isActive ? " active" : ""}`}

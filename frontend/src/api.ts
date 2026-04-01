@@ -1,5 +1,8 @@
 import type {
   Attribute,
+  AttendanceRecord,
+  AttendanceRosterRow,
+  AttendanceStatus,
   EvaluationDetail,
   EvaluationSummary,
   Level,
@@ -15,6 +18,13 @@ const API_BASE_URL = (
   import.meta.env.DEV ? "" : import.meta.env.VITE_API_BASE_URL ?? ""
 ).replace(/\/$/, "");
 const REQUEST_TIMEOUT_MS = 15000;
+export const COOKIE_SESSION_TOKEN = "__cookie_session__";
+
+function readCookie(name: string): string | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 async function request<T>(
   path: string,
@@ -25,14 +35,24 @@ async function request<T>(
   let response: Response;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const headers: Record<string, string> = {};
+  const csrfToken = readCookie("propel_csrf");
+  const isUnsafe = !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (token && token !== COOKIE_SESSION_TOKEN) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (isUnsafe && csrfToken) {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      },
+      credentials: "include",
+      headers,
       body: body ? JSON.stringify(body) : undefined
     });
   } catch {
@@ -79,15 +99,15 @@ export function login(username: string, password: string): Promise<TokenResponse
   return request("/auth/login", "POST", { username, email: username, password });
 }
 
-export function refresh(refreshToken: string): Promise<TokenResponse> {
-  return request("/auth/refresh", "POST", { refresh_token: refreshToken });
+export function refresh(refreshToken?: string): Promise<TokenResponse> {
+  return request("/auth/refresh", "POST", refreshToken ? { refresh_token: refreshToken } : undefined);
 }
 
-export function logout(refreshToken: string): Promise<void> {
-  return request("/auth/logout", "POST", { refresh_token: refreshToken });
+export function logout(refreshToken?: string): Promise<void> {
+  return request("/auth/logout", "POST", refreshToken ? { refresh_token: refreshToken } : undefined);
 }
 
-export function me(token: string): Promise<User> {
+export function me(token?: string): Promise<User> {
   return request("/auth/me", "GET", undefined, token);
 }
 
@@ -427,6 +447,20 @@ export function listSupervisorScheduledEvaluations(
   return request(`/supervisor/scheduled-evaluations${suffix}`, "GET", undefined, token);
 }
 
+export function listSupervisorAttendance(token: string, attendanceDate: string): Promise<AttendanceRosterRow[]> {
+  return request(`/supervisor/attendance?attendance_date=${encodeURIComponent(attendanceDate)}`, "GET", undefined, token);
+}
+
+export function saveSupervisorAttendance(
+  token: string,
+  attendanceDate: string,
+  payload: {
+    entries: Array<{ instructor_id: number; status?: AttendanceStatus | null; notes?: string | null }>;
+  }
+): Promise<AttendanceRecord[]> {
+  return request(`/supervisor/attendance?attendance_date=${encodeURIComponent(attendanceDate)}`, "PUT", payload, token);
+}
+
 export function createSupervisorScheduledEvaluation(
   token: string,
   payload: {
@@ -471,6 +505,28 @@ export function listManagerScheduledEvaluations(
   if (query?.status !== undefined) params.set("status", query.status);
   const suffix = params.toString() ? `?${params.toString()}` : "";
   return request(`/manager/scheduled-evaluations${suffix}`, "GET", undefined, token);
+}
+
+export type ManagerAttendanceQuery = {
+  date_from?: string;
+  date_to?: string;
+  instructor_id?: number;
+  supervisor_id?: number;
+  status?: AttendanceStatus | "NOT_SCHEDULED";
+};
+
+export function listManagerAttendance(
+  token: string,
+  query: ManagerAttendanceQuery
+): Promise<AttendanceRosterRow[]> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") {
+      params.set(key, String(value));
+    }
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request(`/manager/attendance${suffix}`, "GET", undefined, token);
 }
 
 export function createManagerScheduledEvaluation(

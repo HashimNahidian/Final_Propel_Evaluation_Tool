@@ -11,6 +11,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "0001"
@@ -161,6 +162,13 @@ def _create_runtime_objects() -> None:
 
 def _create_fresh_schema() -> None:
     _create_user_role_enum()
+    user_role_type = postgresql.ENUM(
+        "MANAGER",
+        "SUPERVISOR",
+        "INSTRUCTOR",
+        name="user_role",
+        create_type=False,
+    )
 
     op.create_table(
         "schools",
@@ -180,7 +188,7 @@ def _create_fresh_schema() -> None:
         sa.Column("email", sa.String(length=255), nullable=False),
         sa.Column("phone", sa.String(length=25), nullable=True),
         sa.Column("password_hash", sa.String(length=512), nullable=False),
-        sa.Column("role", sa.Enum("MANAGER", "SUPERVISOR", "INSTRUCTOR", name="user_role"), nullable=False),
+        sa.Column("role", user_role_type, nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default=sa.text("true"), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.ForeignKeyConstraint(["school_id"], ["schools.id"], ondelete="CASCADE"),

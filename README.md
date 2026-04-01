@@ -17,6 +17,7 @@ Production-oriented full-stack implementation of the Propel Swim Academy role-ba
 - Instructor evaluation access and filtering
 - Manager CSV export
 - Login rate limiting
+- Persistent login throttling, account lockout, and suspicious-login tracking
 - Token refresh + logout revocation
 - Structured JSON API logs
 - Audit log table (`audit_logs`)
@@ -141,11 +142,19 @@ This is the minimal production-like runbook for one swim school.
 | `DATABASE_URL` | yes | `postgresql+psycopg2://propel:***@db:5432/propel_eval` | Backend DB connection string inside compose network. |
 | `SECRET_KEY` | yes | long random string | Never use default in production. |
 | `CORS_ORIGINS` | yes | `https://app.example.com` | Comma-separated list of allowed frontend origins. |
+| `TRUSTED_HOSTS` | yes | `api.example.com` | Comma-separated backend hostnames accepted by the API. |
 | `ALLOW_BOOTSTRAP_MANAGER` | yes | `false` | Set `true` only for first-manager bootstrap window. |
+| `AUTH_COOKIE_SECURE` | yes | `true` | Must be `true` in production. |
+| `AUTH_COOKIE_SAMESITE` | no | `lax` | Use `none` only with HTTPS and secure cookies. |
+| `MAX_REQUEST_SIZE_BYTES` | no | `1048576` | Rejects oversized request bodies at the API edge. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | no | `30` | Defaults are acceptable. |
 | `REFRESH_TOKEN_EXPIRE_MINUTES` | no | `10080` | Defaults are acceptable. |
 | `LOGIN_RATE_LIMIT_COUNT` | no | `8` | Tighten as needed. |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | no | `60` | Tighten as needed. |
+| `ACCOUNT_LOCKOUT_THRESHOLD` | no | `5` | Failed password attempts before temporary lockout. |
+| `ACCOUNT_LOCKOUT_MINUTES` | no | `15` | Temporary lockout duration. |
+| `SUSPICIOUS_LOGIN_THRESHOLD` | no | `8` | Failed attempts from one IP inside suspicious window before flagging. |
+| `SUSPICIOUS_LOGIN_WINDOW_SECONDS` | no | `300` | Window used for suspicious-login detection. |
 | `ENABLE_AUDIT_LOG` | no | `true` | Keep enabled in production. |
 | `SMTP_HOST` | no | `smtp.example.com` | If unset, email export returns `501 Email not configured`. |
 | `SMTP_PORT` | no | `587` | Used only when SMTP is configured. |
@@ -235,6 +244,8 @@ GitHub Actions workflow at `.github/workflows/ci.yml` runs:
 - alembic migration check
 - backend tests
 - frontend build
+- Python dependency vulnerability audit
+- frontend `npm audit` at `high` severity or above
 
 ## Security Notes
 
@@ -242,8 +253,11 @@ GitHub Actions workflow at `.github/workflows/ci.yml` runs:
   - `APP_ENV=production`
   - `ALLOW_BOOTSTRAP_MANAGER=false`
   - restricted `CORS_ORIGINS`
+  - restricted `TRUSTED_HOSTS`
   - non-default `SECRET_KEY`
-- Login endpoint includes basic rate limiting via IP+email key.
+  - `AUTH_COOKIE_SECURE=true`
+- Login protections now include persistent throttling, account lockout, and suspicious-login tracking.
+- Backend rejects oversized request bodies and untrusted host headers.
 
 ## Operations
 
@@ -251,6 +265,7 @@ See `docs/OPERATIONS.md` for:
 - backup and restore scripts
 - audit logging behavior
 - release checklist
+- production deployment hardening checklist
 
 ## Migrations
 

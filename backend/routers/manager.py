@@ -14,6 +14,8 @@ from deps import require_roles
 from models import (
     AuditLog,
     Attribute,
+    AttendanceRecord,
+    AttendanceStatus,
     Evaluation,
     Level,
     RefreshToken,
@@ -30,6 +32,9 @@ from schemas import (
     AttributeCreate,
     AttributeOut,
     AttributeUpdate,
+    AttendanceRecordOut,
+    AttendanceRecordUpdate,
+    AttendanceRosterRowOut,
     EvaluationDetailOut,
     ReevaluationRequestOut,
     EvaluationSummaryOut,
@@ -52,13 +57,17 @@ from schemas import (
 )
 from security import hash_password
 from services import (
+    attendance_record_row,
+    build_supervisor_attendance_roster,
     create_scheduled_evaluation,
     evaluation_detail_row,
     evaluation_query_with_joins,
     evaluation_summary_row,
     evaluations_to_csv,
+    get_attendance_record_or_404,
     get_scheduled_evaluation_or_404,
     get_scheduled_evaluations,
+    list_derived_attendance_rows,
     recalculate_final_grade,
     reevaluation_request_row,
     scheduled_evaluation_row,
@@ -100,6 +109,7 @@ def _guard_user_removal(*, target_user: User, current_user: User) -> None:
 
 def _archive_user(db: Session, *, user: User) -> User:
     user.is_active = False
+    user.token_version += 1
     db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
     db.commit()
     db.refresh(user)
@@ -113,7 +123,33 @@ def _unarchive_user(db: Session, *, user: User) -> User:
     return user
 
 
+def _revoke_user_sessions(db: Session, *, user: User) -> User:
+    user.token_version += 1
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
 def _delete_user_preserving_history(db: Session, *, user: User) -> None:
+    db.execute(
+        update(AttendanceRecord)
+        .where(AttendanceRecord.instructor_id == user.id)
+        .values(
+            instructor_id=None,
+            instructor_name_snapshot=user.full_name,
+            instructor_role_snapshot=user.role,
+        )
+    )
+    db.execute(
+        update(AttendanceRecord)
+        .where(AttendanceRecord.supervisor_id == user.id)
+        .values(
+            supervisor_id=None,
+            supervisor_name_snapshot=user.full_name,
+            supervisor_role_snapshot=user.role,
+        )
+    )
     db.execute(
         update(Evaluation)
         .where(Evaluation.instructor_id == user.id)
@@ -183,6 +219,11 @@ def _delete_user_preserving_history(db: Session, *, user: User) -> None:
 
 
 def _delete_user_and_related_evaluations(db: Session, *, user: User) -> None:
+    db.execute(
+        delete(AttendanceRecord).where(
+            (AttendanceRecord.instructor_id == user.id) | (AttendanceRecord.supervisor_id == user.id)
+        )
+    )
     evaluation_ids = db.scalars(
         select(Evaluation.id).where(
             (Evaluation.instructor_id == user.id) | (Evaluation.supervisor_id == user.id)
@@ -390,6 +431,8 @@ def update_user(
         raw_password = updates.pop("password")
         if raw_password:
             user.password_hash = hash_password(raw_password)
+            user.token_version += 1
+            db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
     for field, value in updates.items():
         setattr(user, field, value)
     db.commit()
@@ -418,6 +461,16 @@ def unarchive_user(
     if user.id == current_user.id:
         return _unarchive_user(db, user=user)
     return _unarchive_user(db, user=user)
+
+
+@router.post("/users/{user_id}/revoke-sessions", response_model=UserOut, dependencies=[manager_guard])
+def revoke_user_sessions(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> User:
+    user = _get_managed_user_or_404(db, user_id=user_id, school_id=current_user.school_id)
+    return _revoke_user_sessions(db, user=user)
 
 
 @router.post("/users/{user_id}/delete", status_code=204, dependencies=[manager_guard])
@@ -907,6 +960,58 @@ def list_scheduled_evaluations(
         status=status,
     )
     return [scheduled_evaluation_row(item) for item in items]
+
+
+@router.get("/attendance", response_model=list[AttendanceRosterRowOut], dependencies=[manager_guard])
+def list_attendance(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    instructor_id: int | None = None,
+    supervisor_id: int | None = None,
+    status: str | None = Query(default=None, pattern="^(PRESENT|LATE|ABSENT|NOT_SCHEDULED)?$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> list[AttendanceRosterRowOut]:
+    selected_from = date_from or date.today()
+    selected_to = date_to or selected_from
+    return list_derived_attendance_rows(
+        db,
+        school_id=current_user.school_id,
+        date_from=selected_from,
+        date_to=selected_to,
+        instructor_id=instructor_id,
+        supervisor_id=supervisor_id,
+        status=status,
+    )
+
+
+@router.put("/attendance/{record_id}", response_model=AttendanceRecordOut, dependencies=[manager_guard])
+def update_attendance_record(
+    record_id: int,
+    payload: AttendanceRecordUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> AttendanceRecordOut:
+    record = get_attendance_record_or_404(db, record_id, current_user.school_id)
+    if payload.status is None:
+        raise HTTPException(status_code=400, detail="status is required when updating attendance")
+    record.status = payload.status
+    record.notes = payload.notes.strip() if payload.notes else None
+    record.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    updated = get_attendance_record_or_404(db, record_id, current_user.school_id)
+    return attendance_record_row(updated)
+
+
+@router.delete("/attendance/{record_id}", status_code=204, dependencies=[manager_guard])
+def delete_attendance_record(
+    record_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.MANAGER)),
+) -> None:
+    record = get_attendance_record_or_404(db, record_id, current_user.school_id)
+    db.delete(record)
+    db.commit()
 
 
 @router.post("/scheduled-evaluations", response_model=ScheduledEvaluationOut, dependencies=[manager_guard])

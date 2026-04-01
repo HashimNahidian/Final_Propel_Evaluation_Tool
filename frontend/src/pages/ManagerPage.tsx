@@ -162,7 +162,7 @@ export function ManagerPage() {
 
   function downloadCsv() {
     if (!token) return;
-    fetch(exportEvaluationsCsvUrl(), { headers: { Authorization: `Bearer ${token}` } }).then(async (resp) => {
+    fetch(exportEvaluationsCsvUrl(), { credentials: "include" }).then(async (resp) => {
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");

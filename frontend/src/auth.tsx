@@ -1,5 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { login as apiLogin, logout as apiLogout, me as apiMe, refresh as apiRefresh } from "./api";
+import {
+  COOKIE_SESSION_TOKEN,
+  login as apiLogin,
+  logout as apiLogout,
+  me as apiMe,
+  refresh as apiRefresh
+} from "./api";
 import type { User } from "./types";
 
 interface AuthContextValue {
@@ -12,69 +18,28 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const TOKEN_KEY = "propel_token";
-const REFRESH_KEY = "propel_refresh";
-const USER_KEY = "propel_user";
-
-function readUser(): User | null {
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as User;
-  } catch {
-    return null;
-  }
-}
-
-function clearSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  localStorage.removeItem(USER_KEY);
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [token, setToken] = useState<string | null>(localStorage.getItem(TOKEN_KEY));
-  const [user, setUser] = useState<User | null>(readUser());
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
 
-  // On mount: validate stored access token, refresh if expired, clear if unrecoverable.
   useEffect(() => {
-    const storedToken = localStorage.getItem(TOKEN_KEY);
-    const storedRefresh = localStorage.getItem(REFRESH_KEY);
-
-    if (!storedToken) {
-      setReady(true);
-      return;
-    }
-
-    apiMe(storedToken)
+    apiMe()
       .then((userData) => {
+        setToken(COOKIE_SESSION_TOKEN);
         setUser(userData);
-        localStorage.setItem(USER_KEY, JSON.stringify(userData));
         setReady(true);
       })
       .catch(() => {
-        if (!storedRefresh) {
-          setToken(null);
-          setUser(null);
-          clearSession();
-          setReady(true);
-          return;
-        }
-
-        apiRefresh(storedRefresh)
-          .then(async (data) => {
-            setToken(data.access_token);
-            localStorage.setItem(TOKEN_KEY, data.access_token);
-            localStorage.setItem(REFRESH_KEY, data.refresh_token);
-            const userData = await apiMe(data.access_token);
+        apiRefresh()
+          .then(async () => {
+            setToken(COOKIE_SESSION_TOKEN);
+            const userData = await apiMe();
             setUser(userData);
-            localStorage.setItem(USER_KEY, JSON.stringify(userData));
           })
           .catch(() => {
             setToken(null);
             setUser(null);
-            clearSession();
           })
           .finally(() => setReady(true));
       });
@@ -86,20 +51,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       token,
       ready,
       login: async (username: string, password: string) => {
-        const data = await apiLogin(username, password);
-        const userData = await apiMe(data.access_token);
-        setToken(data.access_token);
+        await apiLogin(username, password);
+        const userData = await apiMe();
+        setToken(COOKIE_SESSION_TOKEN);
         setUser(userData);
-        localStorage.setItem(TOKEN_KEY, data.access_token);
-        localStorage.setItem(REFRESH_KEY, data.refresh_token);
-        localStorage.setItem(USER_KEY, JSON.stringify(userData));
       },
       logout: () => {
-        const rt = localStorage.getItem(REFRESH_KEY);
-        if (rt) apiLogout(rt).catch(() => {});
+        apiLogout().catch(() => {});
         setToken(null);
         setUser(null);
-        clearSession();
       }
     }),
     [token, user, ready]

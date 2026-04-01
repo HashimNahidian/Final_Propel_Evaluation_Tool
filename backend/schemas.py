@@ -1,8 +1,16 @@
+import enum
 from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
-from models import ReevaluationStatus, ScheduledEvaluationStatus, UserRole
+from models import AttendanceStatus, ReevaluationStatus, ScheduledEvaluationStatus, UserRole
+
+
+class AttendanceDerivedStatus(str, enum.Enum):
+    PRESENT = "PRESENT"
+    LATE = "LATE"
+    ABSENT = "ABSENT"
+    NOT_SCHEDULED = "NOT_SCHEDULED"
 
 
 class TokenResponse(BaseModel):
@@ -27,6 +35,22 @@ class RefreshRequest(BaseModel):
     refresh_token: str
 
 
+def _validate_strong_password(value: str) -> str:
+    if len(value) < 10:
+        raise ValueError("Password must be at least 10 characters long")
+    if any(ch.isspace() for ch in value):
+        raise ValueError("Password cannot contain spaces")
+    if not any(ch.islower() for ch in value):
+        raise ValueError("Password must include a lowercase letter")
+    if not any(ch.isupper() for ch in value):
+        raise ValueError("Password must include an uppercase letter")
+    if not any(ch.isdigit() for ch in value):
+        raise ValueError("Password must include a number")
+    if not any(not ch.isalnum() for ch in value):
+        raise ValueError("Password must include a special character")
+    return value
+
+
 class UserCreate(BaseModel):
     full_name: str = Field(min_length=1, max_length=255)
     username: str = Field(min_length=1, max_length=50)
@@ -35,6 +59,11 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=8)
     role: UserRole
     is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_password_strength(self) -> "UserCreate":
+        self.password = _validate_strong_password(self.password)
+        return self
 
 
 class UserUpdate(BaseModel):
@@ -45,6 +74,12 @@ class UserUpdate(BaseModel):
     role: UserRole | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8)
+
+    @model_validator(mode="after")
+    def validate_password_strength(self) -> "UserUpdate":
+        if self.password is not None:
+            self.password = _validate_strong_password(self.password)
+        return self
 
 
 class UserOut(BaseModel):
@@ -294,3 +329,46 @@ class ScheduledEvaluationOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+
+
+class AttendanceEntryInput(BaseModel):
+    instructor_id: int
+    status: AttendanceStatus | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class AttendanceBulkUpsertRequest(BaseModel):
+    entries: list[AttendanceEntryInput] = Field(default_factory=list)
+
+
+class AttendanceRecordUpdate(BaseModel):
+    status: AttendanceStatus | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class AttendanceRecordOut(BaseModel):
+    id: int
+    school_id: int
+    attendance_date: date
+    instructor_id: int | None
+    instructor_name: str
+    supervisor_id: int | None
+    supervisor_name: str | None
+    status: AttendanceStatus
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AttendanceRosterRowOut(BaseModel):
+    attendance_date: date
+    record_id: int | None = None
+    instructor_id: int
+    instructor_name: str
+    supervisor_id: int | None = None
+    supervisor_name: str | None = None
+    status: AttendanceStatus | None = None
+    derived_status: AttendanceDerivedStatus
+    notes: str | None = None
+    updated_at: datetime | None = None
+    can_edit: bool = True

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from dotenv import load_dotenv
 from sqlalchemy import select
 
@@ -243,6 +245,89 @@ def seed_sample_evaluations(db, school_id: int) -> int:
     return created
 
 
+def seed_sample_attendance(db, school_id: int) -> int:
+    today = date.today()
+    entries = [
+        {
+            "attendance_date": today,
+            "instructor_email": "alex@propel.local",
+            "supervisor_email": "casey@propel.local",
+            "status": models.AttendanceStatus.PRESENT,
+            "notes": "Opened the first morning lesson block.",
+        },
+        {
+            "attendance_date": today,
+            "instructor_email": "jordan@propel.local",
+            "supervisor_email": "casey@propel.local",
+            "status": models.AttendanceStatus.LATE,
+            "notes": "Arrived after deck setup due to traffic.",
+        },
+        {
+            "attendance_date": today - timedelta(days=1),
+            "instructor_email": "instructor@propel.local",
+            "supervisor_email": "taylor@propel.local",
+            "status": models.AttendanceStatus.ABSENT,
+            "notes": "Called out sick before the afternoon shift.",
+        },
+        {
+            "attendance_date": today - timedelta(days=1),
+            "instructor_email": "alex@propel.local",
+            "supervisor_email": "taylor@propel.local",
+            "status": models.AttendanceStatus.PRESENT,
+            "notes": "Covered extra private lesson block.",
+        },
+    ]
+
+    created = 0
+    for entry in entries:
+        instructor = db.scalar(
+            select(models.User).where(
+                models.User.school_id == school_id,
+                models.User.email == entry["instructor_email"],
+            )
+        )
+        supervisor = db.scalar(
+            select(models.User).where(
+                models.User.school_id == school_id,
+                models.User.email == entry["supervisor_email"],
+            )
+        )
+        if not instructor or not supervisor:
+            continue
+
+        existing = db.scalar(
+            select(models.AttendanceRecord).where(
+                models.AttendanceRecord.school_id == school_id,
+                models.AttendanceRecord.attendance_date == entry["attendance_date"],
+                models.AttendanceRecord.instructor_id == instructor.id,
+            )
+        )
+        if existing:
+            existing.supervisor_id = supervisor.id
+            existing.supervisor_name_snapshot = supervisor.full_name
+            existing.supervisor_role_snapshot = supervisor.role
+            existing.status = entry["status"]
+            existing.notes = entry["notes"]
+            continue
+
+        db.add(
+            models.AttendanceRecord(
+                school_id=school_id,
+                attendance_date=entry["attendance_date"],
+                instructor_id=instructor.id,
+                instructor_name_snapshot=instructor.full_name,
+                instructor_role_snapshot=instructor.role,
+                supervisor_id=supervisor.id,
+                supervisor_name_snapshot=supervisor.full_name,
+                supervisor_role_snapshot=supervisor.role,
+                status=entry["status"],
+                notes=entry["notes"],
+            )
+        )
+        created += 1
+    return created
+
+
 def seed() -> None:
     load_dotenv()
     with SessionLocal() as db:
@@ -318,6 +403,7 @@ def seed() -> None:
 
         curriculum_summary = apply_curriculum_sync(db, school.id)
         sample_count = seed_sample_evaluations(db, school.id)
+        attendance_count = seed_sample_attendance(db, school.id)
         db.commit()
 
     level_count, skill_count, attribute_count = curriculum_counts()
@@ -333,6 +419,7 @@ def seed() -> None:
     print(f"Curriculum standards: {level_count} levels, {skill_count} skills, {attribute_count} attributes.")
     print(f"Curriculum sync summary: {format_sync_summary(curriculum_summary)}")
     print(f"Sample evaluations: {sample_count} created.")
+    print(f"Sample attendance records: {attendance_count} created.")
 
 
 if __name__ == "__main__":

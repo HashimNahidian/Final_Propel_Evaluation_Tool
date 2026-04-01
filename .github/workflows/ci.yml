@@ -52,6 +52,11 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+      - name: Python dependency audit
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt -r requirements-dev.txt
+
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
@@ -76,3 +81,6 @@ jobs:
         env:
           VITE_API_BASE_URL: https://api.example.com
         run: npm run build
+
+      - name: Frontend dependency audit
+        run: npm audit --audit-level=high

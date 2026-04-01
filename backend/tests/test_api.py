@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +16,6 @@ import models
 from curriculum_standards import CURRICULUM_STANDARDS
 from curriculum_sync import apply_curriculum_sync
 from db import Base, get_db
-from routers import auth as auth_router
 from security import hash_password
 
 
@@ -82,22 +81,11 @@ def create_user(
 
 
 def auth_headers(client: TestClient, identifier: str) -> dict[str, str]:
+    client.cookies.clear()
     response = client.post("/auth/login", json={"username": identifier, "password": "TestPass123!"})
     assert response.status_code == 200
     token = response.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
-
-
-@pytest.fixture(autouse=True)
-def reset_login_rate_limit():
-    limiter = auth_router.login_limiter
-    original_max = limiter.max_requests
-    original_window = limiter.window_seconds
-    limiter._events.clear()
-    yield
-    limiter._events.clear()
-    limiter.max_requests = original_max
-    limiter.window_seconds = original_window
 
 
 def test_manager_only_endpoint_rejects_supervisor(client: TestClient, db_session: Session):
@@ -115,18 +103,73 @@ def test_manager_only_endpoint_rejects_supervisor(client: TestClient, db_session
 
 
 def test_login_rate_limit_blocks_excessive_attempts(client: TestClient, db_session: Session):
-    school = create_school(db_session)
-    create_user(db_session, "Manager", "manager-rate@test.local", models.UserRole.MANAGER, school.id)
-    auth_router.login_limiter.max_requests = 2
-    auth_router.login_limiter.window_seconds = 60
     headers = {"X-Forwarded-For": "1.2.3.4"}
 
-    invalid_1 = client.post("/auth/login", headers=headers, json={"username": "manager-rate", "password": "bad-pass"})
-    assert invalid_1.status_code == 401
-    invalid_2 = client.post("/auth/login", headers=headers, json={"username": "manager-rate", "password": "bad-pass"})
-    assert invalid_2.status_code == 401
-    blocked = client.post("/auth/login", headers=headers, json={"username": "manager-rate", "password": "TestPass123!"})
+    for _ in range(10):
+        invalid = client.post("/auth/login", headers=headers, json={"username": "missing-rate-user", "password": "bad-pass"})
+        assert invalid.status_code == 401
+    blocked = client.post("/auth/login", headers=headers, json={"username": "missing-rate-user", "password": "bad-pass"})
     assert blocked.status_code == 429
+
+    attempts = db_session.scalars(
+        select(models.LoginAttempt).order_by(models.LoginAttempt.id.asc())
+    ).all()
+    assert len(attempts) == 11
+    assert attempts[-1].failure_reason == "RATE_LIMITED"
+
+
+def test_account_lockout_blocks_correct_password_until_window_expires(client: TestClient, db_session: Session):
+    school = create_school(db_session)
+    user = create_user(db_session, "Manager", "manager-lock@test.local", models.UserRole.MANAGER, school.id)
+    headers = {"X-Forwarded-For": "2.3.4.5"}
+
+    for _ in range(5):
+        invalid = client.post("/auth/login", headers=headers, json={"username": "manager-lock", "password": "bad-pass"})
+        assert invalid.status_code == 401
+
+    db_session.refresh(user)
+    assert user.failed_login_count == 5
+    assert user.locked_until is not None
+
+    locked = client.post(
+        "/auth/login",
+        headers=headers,
+        json={"username": "manager-lock", "password": "TestPass123!"},
+    )
+    assert locked.status_code == 423
+
+    user.locked_until = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db_session.commit()
+
+    recovered = client.post(
+        "/auth/login",
+        headers=headers,
+        json={"username": "manager-lock", "password": "TestPass123!"},
+    )
+    assert recovered.status_code == 200, recovered.text
+    db_session.refresh(user)
+    assert user.failed_login_count == 0
+    assert user.locked_until is None
+    assert user.last_login_at is not None
+
+
+def test_repeated_failed_logins_from_one_ip_are_marked_suspicious(client: TestClient, db_session: Session):
+    headers = {"X-Forwarded-For": "9.8.7.6"}
+
+    for index in range(8):
+        invalid = client.post(
+            "/auth/login",
+            headers=headers,
+            json={"username": f"missing-user-{index}", "password": "bad-pass"},
+        )
+        assert invalid.status_code == 401
+
+    attempts = db_session.scalars(
+        select(models.LoginAttempt).where(models.LoginAttempt.source_ip == "9.8.7.6").order_by(models.LoginAttempt.id.asc())
+    ).all()
+    assert len(attempts) == 8
+    assert attempts[-1].is_suspicious is True
+    assert attempts[-1].failure_reason == "INVALID_CREDENTIALS"
 
 
 def test_login_accepts_username_as_primary_identifier(client: TestClient, db_session: Session):

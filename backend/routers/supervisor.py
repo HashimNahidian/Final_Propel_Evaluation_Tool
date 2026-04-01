@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -8,6 +8,7 @@ from db import get_db
 from deps import require_roles
 from models import (
     Attribute,
+    AttendanceStatus,
     Evaluation,
     Level,
     ReevaluationRequest,
@@ -21,6 +22,9 @@ from models import (
 )
 from schemas import (
     AttributeOut,
+    AttendanceBulkUpsertRequest,
+    AttendanceRecordOut,
+    AttendanceRosterRowOut,
     EvaluationCreate,
     EvaluationDetailOut,
     EvaluationSummaryOut,
@@ -34,6 +38,7 @@ from schemas import (
     UserOut,
 )
 from services import (
+    build_supervisor_attendance_roster,
     clear_reevaluation_for_skill,
     create_scheduled_evaluation,
     ensure_skill_in_school,
@@ -49,6 +54,7 @@ from services import (
     snapshot_user,
     sync_ratings,
     sync_reevaluation_state,
+    upsert_supervisor_attendance,
     update_scheduled_evaluation,
 )
 
@@ -128,6 +134,41 @@ def list_skill_attributes(
         .where(SkillAttribute.skill_id == skill_id, Attribute.is_active.is_(True))
         .order_by(SkillAttribute.sort_order.asc(), Attribute.sort_order.asc(), Attribute.name.asc())
     ).all()
+
+
+@router.get("/attendance", response_model=list[AttendanceRosterRowOut], dependencies=[supervisor_guard])
+def get_attendance_roster(
+    attendance_date: date | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.SUPERVISOR)),
+) -> list[AttendanceRosterRowOut]:
+    selected_date = attendance_date or date.today()
+    return build_supervisor_attendance_roster(
+        db,
+        school_id=current_user.school_id,
+        supervisor_id=current_user.id,
+        attendance_date=selected_date,
+    )
+
+
+@router.put("/attendance", response_model=list[AttendanceRecordOut], dependencies=[supervisor_guard])
+def save_attendance(
+    payload: AttendanceBulkUpsertRequest,
+    attendance_date: date | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.SUPERVISOR)),
+) -> list[AttendanceRecordOut]:
+    selected_date = attendance_date or date.today()
+    return upsert_supervisor_attendance(
+        db,
+        school_id=current_user.school_id,
+        supervisor=current_user,
+        attendance_date=selected_date,
+        entries=[
+            (entry.instructor_id, entry.status, entry.notes)
+            for entry in payload.entries
+        ],
+    )
 
 
 @router.get("/evaluations/{evaluation_id}", response_model=EvaluationDetailOut, dependencies=[supervisor_guard])
